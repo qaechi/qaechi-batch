@@ -91,6 +91,23 @@ OK
 모든 행을 읽어 잘못된 행(줄 번호와 함께)과 중복 `documentId`를 알려 주고, 소스 일부가 실제로 있는지
 표본으로 확인합니다(`--sample`, 기본 20). 문제가 있으면 종료 코드 1이고, 스크립트용으로 `--json`이 있습니다.
 
+## 설정
+
+| 변수 | 기본값 | |
+|---|---|---|
+| `QAECHI_BATCH_DATABASE_URL` | `QAECHI_DATABASE_URL` | 실행과 항목을 저장할 PostgreSQL(`qaechi_batch_*` 테이블, 시작할 때 생성) |
+| `QAECHI_KAFKA_BOOTSTRAP_SERVERS` | | 브로커. parser와 같음 |
+| `QAECHI_KAFKA_TOPIC_JOBS` | `qaechi.parse.jobs` | 작업을 발행할 토픽 |
+| `QAECHI_KAFKA_TOPIC_RESULTS` | `qaechi.parse.results` | 결과를 읽을 토픽 |
+| `QAECHI_BATCH_MAX_IN_FLIGHT` | `1000` | 모든 실행을 합쳐 토픽에 동시에 올라가는 작업 수. 실행마다 `maxInFlight`도 있음 |
+| `QAECHI_BATCH_SOURCE_ROOT` | | worker의 소스 루트. 절대 경로, 폴더 목록, `validate`에 씀 |
+| `QAECHI_S3_ENDPOINT_URL` | | MinIO, R2 같은 S3 호환 저장소 |
+| `QAECHI_KAFKA_CONF_*` | | librdkafka 설정. 예: SASL |
+
+작업은 manifest 전체를 한꺼번에 보내지 않고 창(window) 크기만큼만 내보냅니다. 그래서 일시정지와 취소가 바로
+듣고, 큰 실행이 다른 작업을 밀어내지 않습니다. 작업 ID는 `qb-{runId}-{seq}-a{attempt}`이고 `runId`를 함께
+보내므로 결과가 자기 실행을 찾아갑니다.
+
 ## 요구 사항
 
 Python 3.11 이상. coordinator에는 Kafka, PostgreSQL, 큐 모드로 동작하는 qaechi-parser 2.5 이상이 필요합니다.
