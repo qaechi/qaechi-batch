@@ -31,7 +31,7 @@ from typing import Any
 from pydantic import ValidationError
 from qaechi.contracts import ResultEvent
 
-from . import config
+from . import config, telemetry
 from .models import FINAL_RUN_STATUSES, parse_job_id
 from .store import Store
 
@@ -137,7 +137,8 @@ def _fail_or_retry(conn: Any, run_id: str, seq: int, item: dict[str, Any], error
 
 def finish_if_done(conn: Any, run_id: str) -> str | None:
     """End the run when nothing is pending or published. Returns the final status, if it ended."""
-    run = conn.execute("SELECT status, (spec->>'failThreshold')::float AS threshold, total "
+    run = conn.execute("SELECT status, (spec->>'failThreshold')::float AS threshold, total, "
+                       "extract(epoch FROM now() - started_at)::float AS seconds "
                        "FROM qaechi_batch_runs WHERE run_id = %s FOR UPDATE", (run_id,)).fetchone()
     if run is None or run["status"] not in ("running", "cancelling"):
         return None
@@ -157,6 +158,7 @@ def finish_if_done(conn: Any, run_id: str) -> str | None:
     conn.execute("UPDATE qaechi_batch_runs SET status = %s, finished_at = now() WHERE run_id = %s",
                  (status, run_id))
     log.info("run %s finished: %s %s", run_id, status, counts)
+    telemetry.run_finished(status, run["seconds"])
     return status
 
 
@@ -177,6 +179,7 @@ def check_timeouts(store: Store, limit: int = 1000) -> int:
             outcome = _fail_or_retry(conn, it["run_id"], it["seq"], it, "no result in time", "timeout",
                                      retry_ok=on_timeout)
             log.warning("job %s: no result in time, %s", it["job_id"], outcome)
+            telemetry.timeout(outcome)
             runs.add(it["run_id"])
         for run_id in runs:
             finish_if_done(conn, run_id)
@@ -274,7 +277,9 @@ def handle_message(store: Store, value: bytes | None) -> str:
         return "unreadable"
     while True:
         try:
-            return apply_result(store, event)
+            outcome = apply_result(store, event)
+            telemetry.result(outcome)
+            return outcome
         except Exception:  # noqa: BLE001 - the database is away: hold this offset and retry
             log.exception("job %s: could not record the result, retrying", event.job_id)
             time.sleep(2)

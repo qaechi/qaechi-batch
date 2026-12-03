@@ -26,6 +26,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from . import telemetry
 from .manifest import Manifest, ManifestError, Row, RowError
 from .models import Run, RunRequest, new_run_id
 from .results import finish_if_done
@@ -197,3 +198,4 @@ def _fail(store: Store, run_id: str, error: str) -> None:
         conn.execute("UPDATE qaechi_batch_runs SET status = 'failed', error = %s, finished_at = now() "
                      "WHERE run_id = %s", (error[:1000], run_id))
     log.error("run %s failed: %s", run_id, error)
+    telemetry.run_finished("failed", None)

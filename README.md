@@ -7,7 +7,7 @@ do the work.
 
 [한국어](README.ko.md) | [How the modules fit together](https://qaechi.github.io/modules/)
 
-> **Status: in development.** Not on PyPI yet. Metrics are still to come.
+> **Status: 0.x.** The HTTP API, the run spec and the report format may still change before 1.0.
 
 ```text
 manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ──▶ qaechi-parser worker × N
@@ -196,6 +196,36 @@ Folder manifests on S3 carry each object's ETag, so a nightly run over a bucket 
 and changed files. Successes of every run, incremental or not, are remembered
 (`qaechi_batch_documents`), so the first incremental run can already skip.
 
+## Metrics
+
+With the `otel` extra and `OTEL_EXPORTER_OTLP_ENDPOINT` set, `serve` sends OpenTelemetry metrics
+over OTLP/HTTP, like qaechi-parser (`QAECHI_OTEL=off` turns them off, `on` uses the SDK defaults).
+No metric carries a runId, so the number of series stays small; per-run numbers are in the API
+and the reports.
+
+| Metric (Prometheus name) | |
+|---|---|
+| `qaechi_batch_jobs_published_total` | jobs sent to the job topic |
+| `qaechi_batch_results_total{outcome}` | result events: `succeeded`, `retry`, `failed`, `stale`, `late`, `unknown` |
+| `qaechi_batch_timeouts_total{outcome}` | jobs without a result in time: `retry` or `failed` |
+| `qaechi_batch_runs_finished_total{status}` | runs that ended, by final status |
+| `qaechi_batch_run_duration_seconds{status}` | histogram, start to end of a run |
+| `qaechi_batch_reports_total{outcome}` | reports `written` or `failed` |
+| `qaechi_batch_loop_restarts_total{loop}` | a background loop crashed and was restarted |
+| `qaechi_batch_runs{status}` | gauge: runs not finished yet |
+| `qaechi_batch_items_open{status}` | gauge: `pending` and `published` documents of those runs |
+
+## Docker
+
+```bash
+docker build -t qaechi-batch .
+docker run -p 127.0.0.1:3200:3200 --env-file .env qaechi-batch
+```
+
+The image has the `server`, `s3` and `otel` extras (`--build-arg EXTRAS=...` to change). For
+the whole stack (Kafka, PostgreSQL, parser workers, sink, Grafana) use
+[qaechi-stack](https://github.com/qaechi/qaechi-stack).
+
 ## Settings
 
 | Variable | Default | |
@@ -212,6 +242,7 @@ and changed files. Successes of every run, incremental or not, are remembered
 | `QAECHI_INTERNAL_TOKEN` | | required by `serve`; the client sends it |
 | `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | where the client and CLI find the coordinator |
 | `QAECHI_BATCH_REPORT_URI` | | where reports of finished runs are written: `s3://bucket/prefix` or a folder |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP/HTTP collector for metrics (extra `otel`); `OTEL_SERVICE_NAME` defaults to `qaechi-batch` |
 
 Jobs go out a window at a time, never the whole manifest at once: pause and cancel act at once and
 a large run does not hold back other work. Each job is `qb-{runId}-{seq}-a{attempt}` and carries

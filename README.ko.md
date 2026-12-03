@@ -6,7 +6,7 @@ manifest를 넣으면 문서마다 parser 작업을 하나씩 만들고, 진행�
 
 [English](README.md) | [모듈 구성](https://qaechi.github.io/ko/modules/)
 
-> **상태: 개발 중.** 아직 PyPI에 없습니다. 지표는 다음 단계에서 추가됩니다.
+> **상태: 0.x.** 1.0 전까지 HTTP API, 실행 사양, 리포트 형식이 바뀔 수 있습니다.
 
 ```text
 manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ──▶ qaechi-parser worker × N
@@ -190,6 +190,35 @@ incremental: true
 생기거나 바뀐 파일만 보냅니다. 증분 여부와 상관없이 모든 실행의 성공을 기억하므로(`qaechi_batch_documents`)
 첫 증분 실행부터 건너뛸 수 있습니다.
 
+## 지표
+
+`otel` extra를 설치하고 `OTEL_EXPORTER_OTLP_ENDPOINT`를 설정하면 `serve`가 qaechi-parser처럼
+OTLP/HTTP로 OpenTelemetry 지표를 보냅니다(`QAECHI_OTEL=off`로 끄고, `on`이면 SDK 기본값을 씀).
+runId를 레이블로 쓰지 않아 시계열 수가 늘지 않습니다. 실행별 숫자는 API와 리포트에서 봅니다.
+
+| 지표(Prometheus 이름) | |
+|---|---|
+| `qaechi_batch_jobs_published_total` | 작업 토픽으로 보낸 작업 |
+| `qaechi_batch_results_total{outcome}` | 결과 이벤트: `succeeded`, `retry`, `failed`, `stale`, `late`, `unknown` |
+| `qaechi_batch_timeouts_total{outcome}` | 시간 안에 결과가 없던 작업: `retry`나 `failed` |
+| `qaechi_batch_runs_finished_total{status}` | 끝난 실행, 최종 상태별 |
+| `qaechi_batch_run_duration_seconds{status}` | 실행 시작부터 끝까지 걸린 시간(히스토그램) |
+| `qaechi_batch_reports_total{outcome}` | 리포트 `written` 또는 `failed` |
+| `qaechi_batch_loop_restarts_total{loop}` | 백그라운드 루프가 죽어서 다시 띄운 횟수 |
+| `qaechi_batch_runs{status}` | 게이지: 아직 끝나지 않은 실행 |
+| `qaechi_batch_items_open{status}` | 게이지: 그 실행들의 `pending`, `published` 문서 |
+
+## Docker
+
+```bash
+docker build -t qaechi-batch .
+docker run -p 127.0.0.1:3200:3200 --env-file .env qaechi-batch
+```
+
+이미지에는 `server`, `s3`, `otel` extra가 들어 있습니다(`--build-arg EXTRAS=...`로 바꿈). Kafka,
+PostgreSQL, parser worker, sink, Grafana까지 한 번에 띄우려면
+[qaechi-stack](https://github.com/qaechi/qaechi-stack)을 쓰세요.
+
 ## 설정
 
 | 변수 | 기본값 | |
@@ -206,6 +235,7 @@ incremental: true
 | `QAECHI_INTERNAL_TOKEN` | | `serve`에 필수. 클라이언트도 이 값을 보냄 |
 | `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | 클라이언트와 CLI가 접속할 coordinator 주소 |
 | `QAECHI_BATCH_REPORT_URI` | | 끝난 실행의 리포트를 쓸 위치. `s3://bucket/prefix`나 폴더 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | 지표를 받을 OTLP/HTTP 수집기(extra `otel`). `OTEL_SERVICE_NAME` 기본값은 `qaechi-batch` |
 
 작업은 manifest 전체를 한꺼번에 보내지 않고 창(window) 크기만큼만 내보냅니다. 그래서 일시정지와 취소가 바로
 듣고, 큰 실행이 다른 작업을 밀어내지 않습니다. 작업 ID는 `qb-{runId}-{seq}-a{attempt}`이고 `runId`를 함께
