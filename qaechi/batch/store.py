@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS qaechi_batch_items (
     request         jsonb NOT NULL,
     fingerprint     text,
     status          text NOT NULL,
-    attempt         integer NOT NULL DEFAULT 0,
+    attempt         integer NOT NULL DEFAULT 0,   -- jobs sent so far; part of the jobId
+    attempt_base    integer NOT NULL DEFAULT 0,   -- attempt when retry-failed restarted the count
     job_id          text,
     result_id       text,
     groundedness    text,

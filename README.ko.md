@@ -91,6 +91,23 @@ OK
 모든 행을 읽어 잘못된 행(줄 번호와 함께)과 중복 `documentId`를 알려 주고, 소스 일부가 실제로 있는지
 표본으로 확인합니다(`--sample`, 기본 20). 문제가 있으면 종료 코드 1이고, 스크립트용으로 `--json`이 있습니다.
 
+## 재시도와 제어
+
+| 경우 | 처리 |
+|---|---|
+| 재시도할 수 있는 `errorCode`로 실패(`timeout`, `rate_limited`, `upstream_error`, `internal`, 아직 모르는 코드) | 30초, 2분, 8분 뒤 새 작업 ID로 다시 보냄. `retry.maxAttempts`까지 |
+| 다시 해도 안 되는 실패(`source_not_found`, `source_too_large`, `unsupported_format`, `invalid_request`, `max_attempts`) | 바로 실패 |
+| `timeoutSeconds` 안에 결과가 오지 않음 | `retry.onTimeout`이면 재시도, 아니면 `timeout`으로 실패 |
+| 이전 시도가 뒤늦게 성공 | 성공으로 인정 |
+
+parser 2.6 전 버전은 `errorCode`를 보내지 않으므로 오류 문장으로 판단하고, 애매하면 재시도합니다.
+대기 중이거나 토픽에 올라간 문서가 없으면 실행이 끝납니다. 실패 비율이 `failThreshold` 이하이면
+`succeeded`, 넘으면 `completed_with_failures`입니다.
+
+**일시정지**는 발행만 멈추고, 이미 토픽에 있는 작업은 끝까지 처리합니다. **취소**는 대기 중인 문서를 빼고
+토픽에 있는 작업을 기다린 뒤(`cancelling` → `cancelled`) 끝냅니다. Kafka 메시지는 되돌릴 수 없기 때문입니다.
+**실패 재시도**는 실패한 문서를 시도 횟수를 새로 세어 다시 보내고, 끝난 실행을 다시 엽니다.
+
 ## 설정
 
 | 변수 | 기본값 | |
