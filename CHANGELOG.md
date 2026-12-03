@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.1.0...qaechi-batch-v0.2.0) (2026-12-03)
+
+
+### Features
+
+* add OTel metrics, a Docker image and a Kafka integration test ([#10](https://github.com/qaechi/qaechi-batch/issues/10)) ([8064fd1](https://github.com/qaechi/qaechi-batch/commit/8064fd11827c9586468db49f60d50b67ad8bdd6b))
+* add run reports (JSON, CSV, HTML) and incremental runs ([#9](https://github.com/qaechi/qaechi-batch/issues/9)) ([0da073c](https://github.com/qaechi/qaechi-batch/commit/0da073c51ce5b76f5f10cf9ff31e8bb1b46c68f9))
+* add the coordinator HTTP API, qaechi-batch serve, BatchClient a… ([#8](https://github.com/qaechi/qaechi-batch/issues/8)) ([88b3684](https://github.com/qaechi/qaechi-batch/commit/88b3684ac65d786f941ce1487ee6472c1f01ec56))
+* store runs in PostgreSQL and publish jobs within an in-flight w… ([#4](https://github.com/qaechi/qaechi-batch/issues/4)) ([6eb063a](https://github.com/qaechi/qaechi-batch/commit/6eb063a5945ba3b56ef2fa0b99d7b980fbf79717))
+* track results, retry failures and time-outs, and pause, cancel … ([#6](https://github.com/qaechi/qaechi-batch/issues/6)) ([0e7bc76](https://github.com/qaechi/qaechi-batch/commit/0e7bc76a9a38eb8db92d44c9365182f972c13dae))
+
 ## 0.1.0 (2026-12-03)
 
 Tagged on GitHub only; not published to PyPI.
