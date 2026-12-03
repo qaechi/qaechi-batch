@@ -7,8 +7,7 @@ do the work.
 
 [한국어](README.ko.md) | [How the modules fit together](https://qaechi.github.io/modules/)
 
-> **Status: in development.** Nothing is released yet; the first release will be 0.1.0. The
-> commands below are the planned interface.
+> **Status: in development.** Not on PyPI yet. Reports and metrics are still to come.
 
 ```text
 manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ──▶ qaechi-parser worker × N
@@ -20,22 +19,61 @@ manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ─�
 ## Install
 
 ```bash
-pip install qaechi-batch              # client and CLI: submit, status, wait, report
+pip install qaechi-batch              # client and CLI: submit, status, wait
 pip install "qaechi-batch[server]"    # the coordinator: qaechi-batch serve
 pip install "qaechi-batch[s3]"        # manifests and reports in S3 or MinIO
 ```
 
 The default install has no Kafka or database drivers, so callers such as Airflow workers stay light.
 
-## Commands (planned)
+## Commands
 
 | Command | |
 |---|---|
-| `qaechi-batch serve` | the coordinator: HTTP API, publishing, result tracking, timeouts |
-| `qaechi-batch validate <manifest>` | check a manifest without publishing (**available**, see below) |
-| `qaechi-batch submit <manifest> [--wait]` | start a run; with `--wait`, exit 1 if too many documents failed |
-| `qaechi-batch status`, `wait`, `cancel`, `retry-failed` `<runId>` | follow and control a run |
-| `qaechi-batch report <runId>` | download the report |
+| `qaechi-batch serve [--host] [--port]` | the coordinator: HTTP API (port 3200), publishing, result tracking, timeouts |
+| `qaechi-batch validate <manifest>` | check a manifest without publishing (see below) |
+| `qaechi-batch submit <manifest> [--spec] [--run-id] [--wait]` | start a run; with `--wait`, exit 1 unless it succeeded |
+| `qaechi-batch status`, `wait`, `pause`, `resume`, `cancel`, `retry-failed` `<runId>` | follow and control a run |
+| `qaechi-batch runs`, `items <runId> [--status failed]` | list runs, list a run's documents |
+| `qaechi-batch report <runId>` | download the report (coming next) |
+
+The client commands talk to `QAECHI_BATCH_URL` (default `http://127.0.0.1:3200`) with
+`QAECHI_INTERNAL_TOKEN`, and `--json` prints machine-readable output. The coordinator reads the
+manifest, so give a path or `s3://` URI it can reach. Submitting again with the same `--run-id`
+returns that run, so a scheduler can retry its task safely.
+
+```console
+$ qaechi-batch submit s3://docs/runs/2019.jsonl.gz --spec spec.yaml --run-id archive-2019 --wait
+archive-2019: running, 1200/48210 done, 410/min, about 1.9 h left
+...
+archive-2019: succeeded, 48210/48210 done, 402/min
+  failed 37, succeeded 48173
+```
+
+From Python (default install):
+
+```python
+from qaechi.batch.client import BatchClient
+
+with BatchClient() as batch:
+    run = batch.submit("s3://docs/runs/2019.jsonl.gz", {"defaults": {"docType": "contract"}},
+                       run_id="archive-2019")
+    run = batch.wait(run.run_id)
+    if not batch.ok(run):
+        raise SystemExit(f"{run.run_id}: {run.status}")
+```
+
+### HTTP API
+
+Every route but `/health` needs the header `X-Internal-Token`. Keep the API on an internal network.
+
+| Method | Path | |
+|---|---|---|
+| POST | `/runs` | `{manifest, spec, runId?, name?}`: 202 and the run (`ingesting`), 200 if that runId exists, 409 if it exists with another manifest or spec |
+| GET | `/runs`, `/runs/{runId}` | status, counts by item status, progress (rate per minute, estimated time left) |
+| GET | `/runs/{runId}/items?status=failed&limit&offset` | documents in manifest order |
+| POST | `/runs/{runId}/pause`, `/resume`, `/cancel`, `/retry-failed` | control; 409 if the run's state does not allow it |
+| GET | `/health` | database and background loops; 503 when one is down |
 
 ## Manifests
 
@@ -124,6 +162,9 @@ reopens a finished run.
 | `QAECHI_BATCH_SOURCE_ROOT` | | the worker's source root, for absolute sources, folders and `validate` |
 | `QAECHI_S3_ENDPOINT_URL` | | MinIO, R2 or another S3-compatible store |
 | `QAECHI_KAFKA_CONF_*` | | any librdkafka setting, e.g. SASL |
+| `QAECHI_BATCH_GROUP_ID` | `qaechi-batch` | consumer group for result events |
+| `QAECHI_INTERNAL_TOKEN` | | required by `serve`; the client sends it |
+| `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | where the client and CLI find the coordinator |
 
 Jobs go out a window at a time, never the whole manifest at once: pause and cancel act at once and
 a large run does not hold back other work. Each job is `qb-{runId}-{seq}-a{attempt}` and carries
@@ -131,8 +172,8 @@ the `runId`, so results find their run.
 
 ## Requirements
 
-Python 3.11 or later. The coordinator needs Kafka, PostgreSQL and qaechi-parser 2.5 or later in
-queue mode.
+Python 3.11 or later. The coordinator needs Kafka, PostgreSQL and qaechi-parser in queue mode;
+2.6 or later sends the `errorCode` used for retries.
 
 ## License
 

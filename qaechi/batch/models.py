@@ -104,6 +104,12 @@ def load_spec(path: str | os.PathLike[str] | None) -> RunSpec:
 
 # -- runs and items ------------------------------------------------------------------------------
 
+class Progress(Model):
+    done: int = 0                             # items that finished: succeeded, failed, cancelled, skipped
+    rate_per_minute: float | None = None      # finished items per minute since the run started
+    eta_seconds: int | None = None            # at that rate, until the open items are done
+
+
 class Run(Model):
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     name: str | None = None
@@ -117,6 +123,7 @@ class Run(Model):
     duplicates: int = 0                       # rows repeating an earlier documentId (skipped)
     problems: list[dict[str, Any]] = Field(default_factory=list)  # the first of those: {seq, message}
     error: str | None = None                  # why the run failed as a whole
+    progress: Progress = Field(default_factory=Progress)
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -127,6 +134,7 @@ class RunItem(Model):
     run_id: str
     seq: int = Field(ge=1)                    # manifest row (line) number
     document_id: str
+    source: str | None = None
     status: ItemStatus
     attempt: int = 0
     job_id: str | None = None                 # the last job sent for this item
