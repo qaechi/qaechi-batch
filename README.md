@@ -94,6 +94,24 @@ It reads every row, reports invalid rows with their line numbers and duplicate `
 checks that a sample of sources exists (`--sample`, default 20). Exit code 1 on any problem;
 `--json` for scripts.
 
+## Retries and control
+
+| When | What happens |
+|---|---|
+| A job fails with a retryable `errorCode` (`timeout`, `rate_limited`, `upstream_error`, `internal`, or one not known yet) | Sent again with a new job ID after 30 s, 2 min, then 8 min, up to `retry.maxAttempts` |
+| A job fails for good (`source_not_found`, `source_too_large`, `unsupported_format`, `invalid_request`, `max_attempts`) | Failed at once |
+| No result within `timeoutSeconds` | Retried if `retry.onTimeout`, else failed with `timeout` |
+| An earlier attempt succeeds after all | Counted: the document is done |
+
+Parsers before 2.6 send no `errorCode`; the error text is used instead, and anything unclear is
+retried. A run ends when nothing is pending or on the topic: `succeeded` while the failed share
+stays within `failThreshold`, otherwise `completed_with_failures`.
+
+**Pause** stops publishing; jobs already on the topic still finish. **Cancel** drops pending
+documents and waits for the jobs on the topic (`cancelling`, then `cancelled`): Kafka messages
+cannot be taken back. **Retry failed** sends the failed documents again with fresh attempts and
+reopens a finished run.
+
 ## Settings
 
 | Variable | Default | |
