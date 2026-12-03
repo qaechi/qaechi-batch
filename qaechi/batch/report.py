@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
+from . import telemetry
+
 log = logging.getLogger("qaechi.batch.report")
 
 REPORT_VERSION = "1"
@@ -310,9 +312,11 @@ def report_once(store: Any, base_uri: str, *, held: dict[str, float] | None = No
             write_report(store, run_id, base_uri)
             held.pop(run_id, None)
             written.append(run_id)
+            telemetry.report("written")
         except Exception:  # noqa: BLE001 - S3 away, permissions: logged and tried again later
             log.exception("run %s: report not written, trying again in %.0fs", run_id, retry_after)
             held[run_id] = clock() + retry_after
+            telemetry.report("failed")
     return written
 
 

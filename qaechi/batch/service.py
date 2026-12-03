@@ -1,4 +1,4 @@
-"""`qaechi-batch serve`: the HTTP API and the three background loops in one process.
+"""`qaechi-batch serve`: the HTTP API and the background loops in one process.
 
     publish   pending items -> the job topic, within the in-flight windows
     results   result events -> items, retries, run completion
@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import config, publisher, report, results
+from . import config, publisher, report, results, telemetry
 from .ingest import resume_ingesting
 from .store import Store
 
@@ -44,6 +44,7 @@ class Loops:
                     return
                 except Exception as exc:  # noqa: BLE001 - logged, reported by /health, restarted
                     self.failures[name] = f"{type(exc).__name__}: {exc}"
+                    telemetry.loop_restarted(name)
                     log.exception("%s loop stopped, restarting in %.0fs", name, restart_after)
                     self.stop_event.wait(restart_after)
 
@@ -63,6 +64,40 @@ class Loops:
             t.join(timeout)
 
 
+def start(store: Store, loops: Loops, *, producer: Any = None,
+          consumer: Callable[[], Any] | None = None, report_uri: str | None = None) -> Callable[[], dict[str, Any]]:
+    """Start the background loops. Returns the health function for the API.
+
+    `producer` and `consumer` (a factory) default to the Kafka ones from the settings; the
+    integration test passes its own. `report_uri` defaults to QAECHI_BATCH_REPORT_URI.
+    """
+    make_consumer = consumer or results.kafka_consumer
+
+    def consume() -> None:
+        c = make_consumer()
+        try:
+            results.consume(store, c, loops.stop)
+        finally:
+            c.close()
+
+    loops.start("ingest", lambda: resume_ingesting(store))
+    wait = loops.stop_event.wait  # sleeps that end at once on shutdown
+    loops.start("publish", lambda: publisher.run_loop(store, producer or publisher.KafkaProducer(), loops.stop,
+                                                      sleep=wait))
+    loops.start("results", consume)
+    loops.start("timeouts", lambda: results.timeout_loop(store, loops.stop, sleep=wait))
+    report_uri = report_uri if report_uri is not None else config.report_uri()
+    if report_uri:
+        loops.start("reports", lambda: report.report_loop(store, report_uri, loops.stop))
+
+    def health() -> dict[str, Any]:
+        body = loops.health()
+        body.pop("loop.ingest", None)  # a one-off at start
+        return body
+
+    return health
+
+
 def serve(host: str = "127.0.0.1", port: int = 3200) -> None:
     import uvicorn
 
@@ -71,27 +106,9 @@ def serve(host: str = "127.0.0.1", port: int = 3200) -> None:
     token = config.internal_token()
     store = Store(config.database_url())
     store.migrate()
+    telemetry.setup(store)
     loops = Loops()
-
-    def consume() -> None:
-        consumer = results.kafka_consumer()
-        try:
-            results.consume(store, consumer, loops.stop)
-        finally:
-            consumer.close()
-
-    loops.start("ingest", lambda: resume_ingesting(store))
-    loops.start("publish", lambda: publisher.run_loop(store, publisher.KafkaProducer(), loops.stop))
-    loops.start("results", consume)
-    loops.start("timeouts", lambda: results.timeout_loop(store, loops.stop))
-    report_uri = config.report_uri()
-    if report_uri:
-        loops.start("reports", lambda: report.report_loop(store, report_uri, loops.stop))
-
-    def health() -> dict[str, Any]:
-        body = loops.health()
-        body.pop("loop.ingest", None)  # a one-off at start
-        return body
+    health = start(store, loops)
 
     app = create_app(store, token=token, health=health)
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))

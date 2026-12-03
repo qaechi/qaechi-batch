@@ -22,7 +22,7 @@ from typing import Any, Protocol
 
 from qaechi.contracts import SPEC_VERSION
 
-from . import config
+from . import config, telemetry
 from .models import job_id
 from .store import Store
 
@@ -79,6 +79,7 @@ def publish_once(store: Store, producer: Producer, *, max_in_flight: int | None 
             progress += n
         if not progress:
             break
+    telemetry.published(published)
     return published
 
 
