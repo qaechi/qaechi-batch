@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.1.0...qaechi-batch-v0.1.0) (2026-12-03)
+
+
+### Features
+
+* store runs in PostgreSQL and publish jobs within an in-flight w… ([#4](https://github.com/qaechi/qaechi-batch/issues/4)) ([6eb063a](https://github.com/qaechi/qaechi-batch/commit/6eb063a5945ba3b56ef2fa0b99d7b980fbf79717))
+
 ## 0.1.0 (2026-12-03)
 
 
