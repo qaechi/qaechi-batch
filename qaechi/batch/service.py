@@ -3,6 +3,7 @@
     publish   pending items -> the job topic, within the in-flight windows
     results   result events -> items, retries, run completion
     timeouts  items without a result in time
+    reports   finished runs -> QAECHI_BATCH_REPORT_URI (when set)
 
 All state is in PostgreSQL, so the process can stop at any moment: on start it creates the tables,
 finishes manifests left half stored, and carries on. Several replicas may run: items are taken
@@ -17,7 +18,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import config, publisher, results
+from . import config, publisher, report, results
 from .ingest import resume_ingesting
 from .store import Store
 
@@ -83,6 +84,9 @@ def serve(host: str = "127.0.0.1", port: int = 3200) -> None:
     loops.start("publish", lambda: publisher.run_loop(store, publisher.KafkaProducer(), loops.stop))
     loops.start("results", consume)
     loops.start("timeouts", lambda: results.timeout_loop(store, loops.stop))
+    report_uri = config.report_uri()
+    if report_uri:
+        loops.start("reports", lambda: report.report_loop(store, report_uri, loops.stop))
 
     def health() -> dict[str, Any]:
         body = loops.health()

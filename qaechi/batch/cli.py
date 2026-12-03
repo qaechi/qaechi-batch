@@ -74,6 +74,13 @@ def main(argv: list[str] | None = None) -> int:
     it.add_argument("--offset", type=int, default=0)
     it.add_argument("--json", action="store_true")
 
+    rp = sub.add_parser("report", help="show or save a run's report",
+                        description="Without --format, print a summary. json: the summary; csv: every "
+                                    "document; html: a page to read. Saved to -o, else printed.")
+    rp.add_argument("run_id", metavar="runId")
+    rp.add_argument("--format", choices=("json", "csv", "html"))
+    rp.add_argument("-o", "--output", help="file to save to")
+
     args = parser.parse_args(argv)
     if args.command == "validate":
         return _validate(args)
@@ -158,7 +165,27 @@ def _client_command(args: argparse.Namespace) -> int:
                 why = f"  {i.error_code or ''} {i.error or ''}".rstrip() if i.status == "failed" else ""
                 print(f"{i.seq:>7}  {i.status:<10} a{i.attempt}  {i.document_id}{why}")
             return 0
+        if cmd == "report":
+            return _report(client, args)
     raise AssertionError(cmd)
+
+
+def _report(client: Any, args: argparse.Namespace) -> int:
+    from .report import format_text
+
+    if args.format is None:
+        text = format_text(client.report(args.run_id))
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as f:
+                print(text, file=f)
+        else:
+            print(text)
+    else:
+        sys.stdout.flush()
+        client.download_report(args.run_id, args.output or sys.stdout.buffer, format=args.format)
+    if args.output:
+        print(f"saved {args.output}", file=sys.stderr)
+    return 0
 
 
 def _follow(client: Any, run_id: str, args: argparse.Namespace) -> int:

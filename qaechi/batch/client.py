@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 
@@ -27,6 +27,16 @@ class BatchError(Exception):
     def __init__(self, status: int, detail: str) -> None:
         super().__init__(f"HTTP {status}: {detail}")
         self.status, self.detail = status, detail
+
+
+def _check(resp: httpx.Response) -> None:
+    if resp.status_code < 400:
+        return
+    try:
+        detail = resp.json().get("detail", resp.text)
+    except ValueError:
+        detail = resp.text
+    raise BatchError(resp.status_code, str(detail))
 
 
 class BatchClient:
@@ -54,12 +64,7 @@ class BatchClient:
 
     def _call(self, method: str, path: str, **kwargs: Any) -> Any:
         resp = self.http.request(method, path, **kwargs)
-        if resp.status_code >= 400:
-            try:
-                detail = resp.json().get("detail", resp.text)
-            except ValueError:
-                detail = resp.text
-            raise BatchError(resp.status_code, str(detail))
+        _check(resp)
         return resp.json()
 
     # -- runs
@@ -94,6 +99,24 @@ class BatchClient:
     def retry_failed(self, run_id: str) -> tuple[int, Run]:
         body = self._call("POST", f"/runs/{run_id}/retry-failed")
         return body["retried"], Run.model_validate(body["run"])
+
+    def report(self, run_id: str) -> dict[str, Any]:
+        """The run's report summary (report.json): counts, failures by errorCode, failed documents."""
+        return self._call("GET", f"/runs/{run_id}/report", params={"format": "json"})
+
+    def download_report(self, run_id: str, target: str | BinaryIO, *, format: str = "html") -> None:  # noqa: A002
+        """Save the report as `format` (json, csv: every document, html) to a path or binary file."""
+        with self.http.stream("GET", f"/runs/{run_id}/report", params={"format": format}) as resp:
+            if resp.status_code >= 400:
+                resp.read()
+                _check(resp)
+            if isinstance(target, str):
+                with open(target, "wb") as f:
+                    for block in resp.iter_bytes():
+                        f.write(block)
+            else:
+                for block in resp.iter_bytes():
+                    target.write(block)
 
     def wait(self, run_id: str, *, poll: float = 10.0, timeout: float | None = None,
              on_progress: Callable[[Run], None] | None = None,

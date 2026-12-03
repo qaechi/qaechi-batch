@@ -10,6 +10,10 @@ Creating a run is idempotent on its runId:
 - anything else is a RunConflict (HTTP 409). A run whose manifest could not be read (`failed`,
   no items) can be created again under the same runId.
 
+Incremental runs (spec `incremental: true`): a row whose fingerprint (etag or sha256) and request
+match the last successful extraction of its documentId (qaechi_batch_documents) is stored as
+`skipped`, with that result's resultId, and is not sent. Rows without a fingerprint always run.
+
 Invalid rows and repeated documentIds do not become items. They are counted on the run
 (`invalid`, `duplicates`) with the first few in `problems`; `qaechi-batch validate` finds them
 before a run.
@@ -24,6 +28,7 @@ from typing import Any
 
 from .manifest import Manifest, ManifestError, Row, RowError
 from .models import Run, RunRequest, new_run_id
+from .results import finish_if_done
 from .store import Store, spec_json
 
 log = logging.getLogger("qaechi.batch.ingest")
@@ -117,6 +122,7 @@ def _ingest(store: Store, run_id: str, manifest: Manifest) -> None:
     invalid = duplicates = 0
     problems: list[dict[str, Any]] = []
     chunk: list[tuple[Any, ...]] = []
+    incremental = manifest.spec.incremental
 
     def problem(seq: int, message: str) -> None:
         if len(problems) < MAX_PROBLEMS:
@@ -139,10 +145,10 @@ def _ingest(store: Store, run_id: str, manifest: Manifest) -> None:
                           item.request.model_dump_json(by_alias=True, exclude_defaults=True),
                           item.fingerprint))
             if len(chunk) >= CHUNK:
-                _copy(store, chunk)
+                _copy(store, chunk, incremental)
                 chunk = []
         if chunk:
-            _copy(store, chunk)
+            _copy(store, chunk, incremental)
     except ManifestError as exc:
         _fail(store, run_id, str(exc))
         return
@@ -154,17 +160,17 @@ def _ingest(store: Store, run_id: str, manifest: Manifest) -> None:
     with store.tx() as conn:
         total = conn.execute("SELECT count(*) AS n FROM qaechi_batch_items WHERE run_id = %s",
                              (run_id,)).fetchone()["n"]
-        # Nothing to do is a finished run, not a running one.
-        status, finished = ("running", None) if total else ("succeeded", "now()")
         conn.execute(
-            "UPDATE qaechi_batch_runs SET status = %s, total = %s, invalid = %s, duplicates = %s, "
-            "problems = %s, manifest_sha256 = %s, started_at = now(), "
-            f"finished_at = {finished or 'NULL'} WHERE run_id = %s AND status = 'ingesting'",
-            (status, total, invalid, duplicates, json.dumps(problems), manifest.sha256, run_id))
+            "UPDATE qaechi_batch_runs SET status = 'running', total = %s, invalid = %s, duplicates = %s, "
+            "problems = %s, manifest_sha256 = %s, started_at = now() "
+            "WHERE run_id = %s AND status = 'ingesting'",
+            (total, invalid, duplicates, json.dumps(problems), manifest.sha256, run_id))
+        # Nothing to send (an empty manifest, or every document unchanged) is a finished run.
+        finish_if_done(conn, run_id)
     log.info("run %s: %d item(s) stored, %d invalid, %d duplicate", run_id, total, invalid, duplicates)
 
 
-def _copy(store: Store, rows: list[tuple[Any, ...]]) -> None:
+def _copy(store: Store, rows: list[tuple[Any, ...]], incremental: bool = False) -> None:
     with store.tx() as conn:
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS qaechi_batch_load "
                      "(run_id text, seq integer, document_id text, request jsonb, fingerprint text) "
@@ -173,9 +179,17 @@ def _copy(store: Store, rows: list[tuple[Any, ...]]) -> None:
                                 "FROM STDIN") as copy:
             for row in rows:
                 copy.write_row(row)
-        conn.execute("INSERT INTO qaechi_batch_items (run_id, seq, document_id, request, fingerprint, status) "
-                     "SELECT run_id, seq, document_id, request, fingerprint, 'pending' FROM qaechi_batch_load "
-                     "ON CONFLICT DO NOTHING")
+        # md5 of jsonb text: jsonb prints keys in one order, so equal requests give equal digests.
+        conn.execute(
+            "INSERT INTO qaechi_batch_items "
+            "(run_id, seq, document_id, request, fingerprint, status, result_id, finished_at) "
+            "SELECT l.run_id, l.seq, l.document_id, l.request, l.fingerprint, "
+            "       CASE WHEN d.document_id IS NULL THEN 'pending' ELSE 'skipped' END, "
+            "       d.last_result_id, CASE WHEN d.document_id IS NULL THEN NULL ELSE now() END "
+            "FROM qaechi_batch_load l LEFT JOIN qaechi_batch_documents d "
+            "  ON %s AND l.fingerprint IS NOT NULL AND d.document_id = l.document_id "
+            "  AND d.fingerprint = l.fingerprint AND d.request_md5 = md5(l.request::text) "
+            "ON CONFLICT DO NOTHING", (incremental,))
 
 
 def _fail(store: Store, run_id: str, error: str) -> None:

@@ -166,21 +166,6 @@ def test_folder_relative_to_the_source_root(tmp_path):
 
 # -- S3 -------------------------------------------------------------------------------------------
 
-@pytest.fixture
-def s3(monkeypatch):
-    moto = pytest.importorskip("moto")
-    boto3 = pytest.importorskip("boto3")
-    for name, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
-                        "AWS_DEFAULT_REGION": "us-east-1"}.items():
-        monkeypatch.setenv(name, value)
-    for name in ("QAECHI_S3_ENDPOINT_URL", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"):
-        monkeypatch.delenv(name, raising=False)
-    with moto.mock_aws():
-        client = boto3.client("s3", region_name="us-east-1")
-        client.create_bucket(Bucket="docs")
-        yield client
-
-
 def test_s3_manifest_and_folder(s3):
     s3.put_object(Bucket="docs", Key="archive/2019/a.pdf", Body=b"x")
     s3.put_object(Bucket="docs", Key="archive/invoices/b.pdf", Body=b"y")

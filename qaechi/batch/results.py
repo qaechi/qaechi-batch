@@ -11,6 +11,9 @@ whose jobId does not start with `qb-` are live jobs and are passed over. For the
 | no result within the spec's `timeoutSeconds` | `onTimeout: true`: retried like a failure; else failed, `timeout` |
 | anything for an item that is already finished or cancelled | recorded in the log, nothing changes |
 
+A success is also recorded in qaechi_batch_documents (with the item's fingerprint), which lets
+later incremental runs skip the document while it is unchanged.
+
 Retryable or not comes from the event's `errorCode` (parser 2.6+); for older parsers from the
 error text. A code or text that cannot be told apart is retried. A run ends when no item is pending
 or published: `succeeded` if the failed share is at most `failThreshold`, else
@@ -90,6 +93,7 @@ def apply_result(store: Store, event: ResultEvent) -> str:
                 "UPDATE qaechi_batch_items SET status = 'succeeded', result_id = %s, groundedness = %s, "
                 "error = NULL, error_code = NULL, next_attempt_at = NULL, finished_at = now() "
                 "WHERE run_id = %s AND seq = %s", (event.result_id, event.groundedness, run_id, seq))
+            remember(conn, run_id, seq, event.result_id)
             outcome = "succeeded"
         elif not current:
             log.info("job %s: failure of an earlier attempt, ignored (now %s)", event.job_id, item["job_id"])
@@ -99,6 +103,19 @@ def apply_result(store: Store, event: ResultEvent) -> str:
                                      retry_ok=retryable(event.error_code, event.error))
         finish_if_done(conn, run_id)
     return outcome
+
+
+def remember(conn: Any, run_id: str, seq: int, result_id: str | None) -> None:
+    """Record a document's successful extraction, so later incremental runs can skip it while its
+    fingerprint and request stay the same. Items without a fingerprint are not recorded."""
+    conn.execute(
+        "INSERT INTO qaechi_batch_documents "
+        "(document_id, fingerprint, request_md5, last_run_id, last_result_id, updated_at) "
+        "SELECT document_id, fingerprint, md5(request::text), run_id, %s, now() FROM qaechi_batch_items "
+        "WHERE run_id = %s AND seq = %s AND fingerprint IS NOT NULL "
+        "ON CONFLICT (document_id) DO UPDATE SET fingerprint = EXCLUDED.fingerprint, "
+        "request_md5 = EXCLUDED.request_md5, last_run_id = EXCLUDED.last_run_id, "
+        "last_result_id = EXCLUDED.last_result_id, updated_at = now()", (result_id, run_id, seq))
 
 
 def _fail_or_retry(conn: Any, run_id: str, seq: int, item: dict[str, Any], error: str | None,
@@ -226,8 +243,9 @@ def retry_failed(store: Store, run_id: str) -> int:
             "UPDATE qaechi_batch_items SET status = 'pending', attempt_base = attempt, next_attempt_at = NULL, "
             "finished_at = NULL WHERE run_id = %s AND status = 'failed'", (run_id,)).rowcount
         if n and status in ("succeeded", "completed_with_failures"):
-            conn.execute("UPDATE qaechi_batch_runs SET status = 'running', finished_at = NULL "
-                         "WHERE run_id = %s", (run_id,))
+            # The report is written again when the run ends again.
+            conn.execute("UPDATE qaechi_batch_runs SET status = 'running', finished_at = NULL, "
+                         "report_uri = NULL WHERE run_id = %s", (run_id,))
     return n
 
 
