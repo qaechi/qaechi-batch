@@ -7,6 +7,7 @@ token as the parser's. Keep the API on an internal network: it starts work on yo
     GET  /runs?status&limit&offset      newest first
     GET  /runs/{runId}                  status, counts, progress
     GET  /runs/{runId}/items?status&limit&offset
+    GET  /runs/{runId}/report?format=json|csv|html
     POST /runs/{runId}/pause | resume | cancel | retry-failed
     GET  /health
 """
@@ -15,12 +16,13 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, results
+from . import __version__, report, results
 from .ingest import RunConflict, open_run
 from .manifest import ManifestError
 from .models import ItemStatus, Run, RunItem, RunRequest, RunStatus
@@ -80,6 +82,20 @@ def create_app(store: Store, *, token: str, health: Callable[[], dict[str, Any]]
               offset: int = Query(0, ge=0)) -> list[RunItem]:
         get(run_id)
         return store.list_items(run_id, status=status, limit=limit, offset=offset)
+
+    @app.get("/runs/{run_id}/report", dependencies=auth)
+    def run_report(run_id: str, format: Literal["json", "csv", "html"] = "json") -> Response:  # noqa: A002
+        """Built from the database now: a running run gives a report so far."""
+        if format == "csv":
+            get(run_id)
+            return StreamingResponse(report.csv_chunks(store, run_id), media_type=report.MEDIA_TYPES["csv"],
+                                     headers={"Content-Disposition": f'attachment; filename="{run_id}-items.csv"'})
+        body = report.summary(store, run_id)
+        if body is None:
+            raise HTTPException(404, f"no run {run_id}")
+        if format == "html":
+            return HTMLResponse(report.render_html(body))
+        return JSONResponse(body)
 
     def control(action: Callable[[Store, str], Any], run_id: str) -> Any:
         try:

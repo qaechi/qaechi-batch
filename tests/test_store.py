@@ -95,11 +95,11 @@ def test_an_interrupted_ingest_is_resumed(store, tmp_path, monkeypatch):
     real = ingest._copy
     calls = {"n": 0}
 
-    def dying_copy(db, rows):
+    def dying_copy(db, rows, incremental=False):
         calls["n"] += 1
         if calls["n"] == 2:
             raise KeyboardInterrupt  # the process stops mid-ingest
-        real(db, rows)
+        real(db, rows, incremental)
 
     monkeypatch.setattr(ingest, "_copy", dying_copy)
     with pytest.raises(KeyboardInterrupt):

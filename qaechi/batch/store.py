@@ -54,9 +54,12 @@ CREATE TABLE IF NOT EXISTS qaechi_batch_items (
 );
 CREATE INDEX IF NOT EXISTS qaechi_batch_items_job_idx ON qaechi_batch_items (job_id);
 CREATE INDEX IF NOT EXISTS qaechi_batch_items_status_idx ON qaechi_batch_items (run_id, status);
+-- The last successful extraction of each document, for incremental runs: a row whose fingerprint
+-- (etag or sha256) and request are unchanged is `skipped` and keeps this result.
 CREATE TABLE IF NOT EXISTS qaechi_batch_documents (
     document_id     text PRIMARY KEY,
     fingerprint     text NOT NULL,
+    request_md5     text NOT NULL,                -- md5 of the job request: docType, fields, source...
     last_run_id     text NOT NULL,
     last_result_id  text,
     updated_at      timestamptz NOT NULL DEFAULT now()

@@ -77,6 +77,11 @@ def internal_token() -> str:
     return token
 
 
+def report_uri() -> str | None:
+    # Where finished runs' reports are written: s3://bucket/prefix or a folder. Unset: only on request.
+    return _get("QAECHI_BATCH_REPORT_URI")
+
+
 def batch_url() -> str:
     # Where the client and CLI find the coordinator.
     return (_get("QAECHI_BATCH_URL") or "http://127.0.0.1:3200").rstrip("/")

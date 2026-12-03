@@ -7,7 +7,7 @@ do the work.
 
 [한국어](README.ko.md) | [How the modules fit together](https://qaechi.github.io/modules/)
 
-> **Status: in development.** Not on PyPI yet. Reports and metrics are still to come.
+> **Status: in development.** Not on PyPI yet. Metrics are still to come.
 
 ```text
 manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ──▶ qaechi-parser worker × N
@@ -35,7 +35,7 @@ The default install has no Kafka or database drivers, so callers such as Airflow
 | `qaechi-batch submit <manifest> [--spec] [--run-id] [--wait]` | start a run; with `--wait`, exit 1 unless it succeeded |
 | `qaechi-batch status`, `wait`, `pause`, `resume`, `cancel`, `retry-failed` `<runId>` | follow and control a run |
 | `qaechi-batch runs`, `items <runId> [--status failed]` | list runs, list a run's documents |
-| `qaechi-batch report <runId>` | download the report (coming next) |
+| `qaechi-batch report <runId> [--format json\|csv\|html] [-o file]` | the run's report: a summary, or a file (see [Reports](#reports)) |
 
 The client commands talk to `QAECHI_BATCH_URL` (default `http://127.0.0.1:3200`) with
 `QAECHI_INTERNAL_TOKEN`, and `--json` prints machine-readable output. The coordinator reads the
@@ -72,6 +72,7 @@ Every route but `/health` needs the header `X-Internal-Token`. Keep the API on a
 | POST | `/runs` | `{manifest, spec, runId?, name?}`: 202 and the run (`ingesting`), 200 if that runId exists, 409 if it exists with another manifest or spec |
 | GET | `/runs`, `/runs/{runId}` | status, counts by item status, progress (rate per minute, estimated time left) |
 | GET | `/runs/{runId}/items?status=failed&limit&offset` | documents in manifest order |
+| GET | `/runs/{runId}/report?format=json\|csv\|html` | the report, built now (a running run gives the report so far) |
 | POST | `/runs/{runId}/pause`, `/resume`, `/cancel`, `/retry-failed` | control; 409 if the run's state does not allow it |
 | GET | `/health` | database and background loops; 503 when one is down |
 
@@ -150,6 +151,51 @@ documents and waits for the jobs on the topic (`cancelling`, then `cancelled`): 
 cannot be taken back. **Retry failed** sends the failed documents again with fresh attempts and
 reopens a finished run.
 
+## Reports
+
+Every run has a report, from `qaechi-batch report <runId>`, `BatchClient.report()` or
+`GET /runs/{runId}/report`:
+
+| Format | |
+|---|---|
+| `json` | the summary: the run and its counts, failed share against `failThreshold`, failures grouped by `errorCode` with an example, counts per `docType`, the failed documents (the first 10,000) |
+| `csv` | every document in manifest order: `seq`, `documentId`, `source`, `docType`, `status`, `attempt`, `jobId`, `resultId`, `groundedness`, `errorCode`, `error`, times |
+| `html` | one page to read or attach: the summary, failures by code and type, the first 500 failed documents |
+
+```console
+$ qaechi-batch report archive-2019
+run       archive-2019
+status    completed_with_failures
+documents 48210/48210 done in 2.0 h
+          failed 1197, skipped 1000, succeeded 46013
+failed    2.48% (threshold 2.00%)
+     1100  source_not_found  SourceError: source not found: 2019/0012.pdf
+       97  unsupported_format  ValueError: unsupported format: .xyz
+report    s3://reports/batch/archive-2019/
+$ qaechi-batch report archive-2019 --format csv -o failed.csv
+```
+
+With `QAECHI_BATCH_REPORT_URI` set (`s3://bucket/prefix` or a folder), the coordinator also writes
+`report.json`, `items.csv` and `report.html` to `{uri}/{runId}/` when a run finishes, and sets the
+run's `reportUri`. A report that cannot be written is tried again ten minutes later. Retry failed
+reopens a run, and its report is written again when it ends again.
+
+## Incremental runs
+
+With `incremental: true` in the spec, a document that has not changed since its last successful
+extraction is not sent again. It is `skipped` and keeps that extraction's `resultId`:
+
+```yaml
+incremental: true
+```
+
+A document counts as unchanged when its `documentId`, its `etag` or `sha256`, and its job request
+(`docType`, `fields`, `lines`, `source`, ...) are all the same as at that success. Rows without
+`etag` or `sha256` always run, and so does every document after a change to the fields asked for.
+Folder manifests on S3 carry each object's ETag, so a nightly run over a bucket only sends new
+and changed files. Successes of every run, incremental or not, are remembered
+(`qaechi_batch_documents`), so the first incremental run can already skip.
+
 ## Settings
 
 | Variable | Default | |
@@ -165,6 +211,7 @@ reopens a finished run.
 | `QAECHI_BATCH_GROUP_ID` | `qaechi-batch` | consumer group for result events |
 | `QAECHI_INTERNAL_TOKEN` | | required by `serve`; the client sends it |
 | `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | where the client and CLI find the coordinator |
+| `QAECHI_BATCH_REPORT_URI` | | where reports of finished runs are written: `s3://bucket/prefix` or a folder |
 
 Jobs go out a window at a time, never the whole manifest at once: pause and cancel act at once and
 a large run does not hold back other work. Each job is `qb-{runId}-{seq}-a{attempt}` and carries

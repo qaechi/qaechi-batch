@@ -6,7 +6,7 @@ manifest를 넣으면 문서마다 parser 작업을 하나씩 만들고, 진행�
 
 [English](README.md) | [모듈 구성](https://qaechi.github.io/ko/modules/)
 
-> **상태: 개발 중.** 아직 PyPI에 없습니다. 리포트와 지표는 다음 단계에서 추가됩니다.
+> **상태: 개발 중.** 아직 PyPI에 없습니다. 지표는 다음 단계에서 추가됩니다.
 
 ```text
 manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ──▶ qaechi-parser worker × N
@@ -34,7 +34,7 @@ pip install "qaechi-batch[s3]"        # S3나 MinIO의 manifest와 리포트
 | `qaechi-batch submit <manifest> [--spec] [--run-id] [--wait]` | 실행 시작. `--wait`이면 성공하지 못했을 때 종료 코드 1 |
 | `qaechi-batch status`, `wait`, `pause`, `resume`, `cancel`, `retry-failed` `<runId>` | 실행 조회와 제어 |
 | `qaechi-batch runs`, `items <runId> [--status failed]` | 실행 목록, 실행의 문서 목록 |
-| `qaechi-batch report <runId>` | 리포트 내려받기(다음 단계) |
+| `qaechi-batch report <runId> [--format json\|csv\|html] [-o file]` | 실행 리포트. 요약을 보거나 파일로 저장([리포트](#리포트) 참고) |
 
 클라이언트 명령은 `QAECHI_BATCH_URL`(기본 `http://127.0.0.1:3200`)에 `QAECHI_INTERNAL_TOKEN`으로 접속하고,
 `--json`을 주면 기계가 읽는 형식으로 출력합니다. manifest는 coordinator가 읽으므로 coordinator에서 닿는 경로나
@@ -70,6 +70,7 @@ with BatchClient() as batch:
 | POST | `/runs` | `{manifest, spec, runId?, name?}`: 202와 실행(`ingesting`). 같은 runId가 있으면 200, 다른 manifest나 spec이면 409 |
 | GET | `/runs`, `/runs/{runId}` | 상태, 항목 상태별 개수, 진행률(분당 처리량, 남은 시간 추정) |
 | GET | `/runs/{runId}/items?status=failed&limit&offset` | manifest 순서의 문서 목록 |
+| GET | `/runs/{runId}/report?format=json\|csv\|html` | 지금 시점의 리포트. 실행 중이면 그때까지의 리포트 |
 | POST | `/runs/{runId}/pause`, `/resume`, `/cancel`, `/retry-failed` | 제어. 실행 상태가 허용하지 않으면 409 |
 | GET | `/health` | DB와 백그라운드 루프 상태. 하나라도 멈추면 503 |
 
@@ -146,6 +147,49 @@ parser 2.6 전 버전은 `errorCode`를 보내지 않으므로 오류 문장으�
 토픽에 있는 작업을 기다린 뒤(`cancelling` → `cancelled`) 끝냅니다. Kafka 메시지는 되돌릴 수 없기 때문입니다.
 **실패 재시도**는 실패한 문서를 시도 횟수를 새로 세어 다시 보내고, 끝난 실행을 다시 엽니다.
 
+## 리포트
+
+모든 실행에는 리포트가 있습니다. `qaechi-batch report <runId>`, `BatchClient.report()`,
+`GET /runs/{runId}/report`로 봅니다.
+
+| 형식 | |
+|---|---|
+| `json` | 요약. 실행과 상태별 개수, `failThreshold` 대비 실패 비율, `errorCode`별 실패 수와 예시, `docType`별 개수, 실패한 문서(앞의 10,000건) |
+| `csv` | manifest 순서의 모든 문서. `seq`, `documentId`, `source`, `docType`, `status`, `attempt`, `jobId`, `resultId`, `groundedness`, `errorCode`, `error`, 시각 |
+| `html` | 읽거나 첨부하기 좋은 한 페이지. 요약, 코드별·유형별 실패, 실패한 문서 앞의 500건 |
+
+```console
+$ qaechi-batch report archive-2019
+run       archive-2019
+status    completed_with_failures
+documents 48210/48210 done in 2.0 h
+          failed 1197, skipped 1000, succeeded 46013
+failed    2.48% (threshold 2.00%)
+     1100  source_not_found  SourceError: source not found: 2019/0012.pdf
+       97  unsupported_format  ValueError: unsupported format: .xyz
+report    s3://reports/batch/archive-2019/
+$ qaechi-batch report archive-2019 --format csv -o failed.csv
+```
+
+`QAECHI_BATCH_REPORT_URI`(`s3://bucket/prefix`나 폴더)를 설정하면 coordinator가 실행이 끝날 때
+`{uri}/{runId}/`에 `report.json`, `items.csv`, `report.html`을 쓰고 실행의 `reportUri`에 그 위치를 남깁니다.
+쓰지 못한 리포트는 10분 뒤에 다시 씁니다. 실패 재시도로 실행이 다시 열리면, 다시 끝날 때 리포트도 새로 씁니다.
+
+## 증분 실행
+
+spec에 `incremental: true`를 주면 마지막으로 성공한 추출 이후 바뀌지 않은 문서는 다시 보내지 않습니다.
+그 문서는 `skipped`가 되고 그때 추출의 `resultId`를 그대로 가집니다.
+
+```yaml
+incremental: true
+```
+
+`documentId`, `etag`나 `sha256`, 작업 요청(`docType`, `fields`, `lines`, `source` 등)이 모두 그 성공 때와
+같아야 바뀌지 않은 문서로 봅니다. `etag`나 `sha256`이 없는 행은 항상 실행하고, 추출할 필드를 바꾸면 모든
+문서를 다시 실행합니다. S3 폴더 manifest는 객체마다 ETag를 가지고 있으므로, 버킷을 도는 야간 실행은 새로
+생기거나 바뀐 파일만 보냅니다. 증분 여부와 상관없이 모든 실행의 성공을 기억하므로(`qaechi_batch_documents`)
+첫 증분 실행부터 건너뛸 수 있습니다.
+
 ## 설정
 
 | 변수 | 기본값 | |
@@ -161,6 +205,7 @@ parser 2.6 전 버전은 `errorCode`를 보내지 않으므로 오류 문장으�
 | `QAECHI_BATCH_GROUP_ID` | `qaechi-batch` | 결과 이벤트를 읽는 consumer group |
 | `QAECHI_INTERNAL_TOKEN` | | `serve`에 필수. 클라이언트도 이 값을 보냄 |
 | `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | 클라이언트와 CLI가 접속할 coordinator 주소 |
+| `QAECHI_BATCH_REPORT_URI` | | 끝난 실행의 리포트를 쓸 위치. `s3://bucket/prefix`나 폴더 |
 
 작업은 manifest 전체를 한꺼번에 보내지 않고 창(window) 크기만큼만 내보냅니다. 그래서 일시정지와 취소가 바로
 듣고, 큰 실행이 다른 작업을 밀어내지 않습니다. 작업 ID는 `qb-{runId}-{seq}-a{attempt}`이고 `runId`를 함께

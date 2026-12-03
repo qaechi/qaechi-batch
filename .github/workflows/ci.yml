@@ -49,7 +49,7 @@ jobs:
           python -m venv /tmp/client && /tmp/client/bin/pip install -q .
           /tmp/client/bin/qaechi-batch --version
           /tmp/client/bin/python -c "import qaechi.batch, qaechi.contracts"
-          /tmp/client/bin/python -c "from qaechi.batch.client import BatchClient"
+          /tmp/client/bin/python -c "from qaechi.batch.client import BatchClient; import qaechi.batch.report"
 
   build:
     runs-on: ubuntu-latest
