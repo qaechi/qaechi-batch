@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from .manifest import Manifest, ManifestError, Row, RowError
@@ -36,12 +37,25 @@ class RunConflict(Exception):
 
 
 def create_run(store: Store, req: RunRequest, *, manifest: Manifest | None = None) -> tuple[Run, bool]:
-    """Create and ingest a run, or return the existing one. Returns (run, created).
+    """Create and ingest a run, or return the existing one. Returns (run, created). Blocks until
+    the manifest is stored; the API uses open_run() and ingests in the background instead."""
+    run, created, work = open_run(store, req, manifest=manifest)
+    if work is not None:
+        work()
+        run = store.get_run(run.run_id) or run
+    return run, created
 
-    Blocks until the manifest is stored; the API runs it in the background (status `ingesting`).
+
+def open_run(store: Store, req: RunRequest, *,
+             manifest: Manifest | None = None) -> tuple[Run, bool, Callable[[], None] | None]:
+    """Register the run (status `ingesting`) or find the existing one.
+
+    Returns (run, created, work): `work()` stores the manifest's items and is None when there is
+    nothing to do. Raises RunConflict, and ManifestError for a manifest of an unknown format.
     """
     run_id = req.run_id or new_run_id()
     manifest = manifest or Manifest(req.manifest, req.spec)
+    manifest.format  # noqa: B018 - an unknown format fails here, before anything is stored
     spec = spec_json(req.spec)
 
     with store.tx() as conn:
@@ -60,24 +74,19 @@ def create_run(store: Store, req: RunRequest, *, manifest: Manifest | None = Non
                 "INSERT INTO qaechi_batch_runs (run_id, name, status, manifest_uri, spec) "
                 "VALUES (%s, %s, 'ingesting', %s, %s)",
                 (run_id, req.name, req.manifest, spec))
-            created = True
-        else:
-            created = False
 
-    if not created:
-        if existing["status"] == "ingesting":
-            # Someone is storing it, or stopped halfway: finish it (resumable, see above).
-            _ingest(store, run_id, manifest)
-        elif existing["manifest_sha256"] and _digest(manifest) != existing["manifest_sha256"]:
-            raise RunConflict(f"run {run_id} exists; the manifest at {req.manifest} has changed since")
+    if existing is None:
         run = store.get_run(run_id)
         assert run is not None
-        return run, False
+        return run, True, lambda: _ingest(store, run_id, manifest)
 
-    _ingest(store, run_id, manifest)
+    # Same run again. While it is still `ingesting` another request (or a restart, see
+    # resume_ingesting) is storing it. Afterwards the manifest content must still match.
+    if existing["status"] != "ingesting" and existing["manifest_sha256"]             and _digest(manifest) != existing["manifest_sha256"]:
+        raise RunConflict(f"run {run_id} exists; the manifest at {req.manifest} has changed since")
     run = store.get_run(run_id)
     assert run is not None
-    return run, True
+    return run, False, None
 
 
 def resume_ingesting(store: Store) -> list[str]:

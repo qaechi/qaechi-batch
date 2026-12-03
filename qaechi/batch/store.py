@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
-from .models import Run, RunSpec
+from .models import Progress, Run, RunItem, RunSpec
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS qaechi_batch_runs (
@@ -102,7 +103,48 @@ class Store:
             return None
         run = _run(row)
         run.counts = self.counts(run_id, conn)
+        run.progress = progress(run)
         return run
+
+    def list_runs(self, *, status: str | None = None, limit: int = 50, offset: int = 0) -> list[Run]:
+        """Newest first."""
+        with self.tx() as conn:
+            rows = conn.execute(
+                f"SELECT {RUN_COLUMNS} FROM qaechi_batch_runs WHERE (%s::text IS NULL OR status = %s) "
+                "ORDER BY created_at DESC, run_id LIMIT %s OFFSET %s",
+                (status, status, limit, offset)).fetchall()
+            counts: dict[str, dict[str, int]] = {}
+            if rows:
+                for r in conn.execute(
+                        "SELECT run_id, status, count(*) AS n FROM qaechi_batch_items WHERE run_id = ANY(%s) "
+                        "GROUP BY run_id, status", ([r["run_id"] for r in rows],)).fetchall():
+                    counts.setdefault(r["run_id"], {})[r["status"]] = r["n"]
+        runs = []
+        for row in rows:
+            run = _run(row)
+            run.counts = counts.get(run.run_id, {})
+            run.progress = progress(run)
+            runs.append(run)
+        return runs
+
+    def list_items(self, run_id: str, *, status: str | None = None, limit: int = 100,
+                   offset: int = 0) -> list[RunItem]:
+        """In manifest order."""
+        with self.tx() as conn:
+            rows = conn.execute(
+                "SELECT run_id, seq, document_id, request->>'source' AS source, status, attempt, job_id, "
+                "result_id, groundedness, error, error_code, published_at, finished_at "
+                "FROM qaechi_batch_items WHERE run_id = %s AND (%s::text IS NULL OR status = %s) "
+                "ORDER BY seq LIMIT %s OFFSET %s", (run_id, status, status, limit, offset)).fetchall()
+        return [RunItem.model_validate(r) for r in rows]
+
+    def ping(self) -> bool:
+        try:
+            with self.tx() as conn:
+                conn.execute("SELECT 1")
+            return True
+        except Exception:  # noqa: BLE001 - reported by /health
+            return False
 
     def counts(self, run_id: str, conn: Any = None) -> dict[str, int]:
         sql = "SELECT status, count(*) AS n FROM qaechi_batch_items WHERE run_id = %s GROUP BY status"
@@ -121,6 +163,21 @@ def _run(row: dict[str, Any]) -> Run:
                duplicates=row["duplicates"], problems=row["problems"], error=row["error"],
                created_at=row["created_at"], started_at=row["started_at"],
                finished_at=row["finished_at"], report_uri=row["report_uri"])
+
+
+FINISHED_ITEMS = ("succeeded", "failed", "cancelled", "skipped")
+
+
+def progress(run: Run, now: datetime | None = None) -> Progress:
+    done = sum(run.counts.get(s, 0) for s in FINISHED_ITEMS)
+    open_items = run.counts.get("pending", 0) + run.counts.get("published", 0)
+    if run.started_at is None or not done:
+        return Progress(done=done)
+    end = run.finished_at or now or datetime.now(timezone.utc)
+    minutes = max((end - run.started_at).total_seconds() / 60, 1 / 60)
+    rate = done / minutes
+    eta = None if run.finished_at or run.status != "running" else round(open_items / rate * 60)
+    return Progress(done=done, rate_per_minute=round(rate, 2), eta_seconds=eta)
 
 
 def spec_json(spec: RunSpec) -> str:

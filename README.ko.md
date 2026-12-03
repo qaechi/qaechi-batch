@@ -6,7 +6,7 @@ manifest를 넣으면 문서마다 parser 작업을 하나씩 만들고, 진행�
 
 [English](README.md) | [모듈 구성](https://qaechi.github.io/ko/modules/)
 
-> **상태: 개발 중.** 아직 배포된 버전이 없고, 첫 배포는 0.1.0입니다. 아래 명령은 계획된 형태입니다.
+> **상태: 개발 중.** 아직 PyPI에 없습니다. 리포트와 지표는 다음 단계에서 추가됩니다.
 
 ```text
 manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ──▶ qaechi-parser worker × N
@@ -18,22 +18,60 @@ manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ─�
 ## 설치
 
 ```bash
-pip install qaechi-batch              # 클라이언트와 CLI: submit, status, wait, report
+pip install qaechi-batch              # 클라이언트와 CLI: submit, status, wait
 pip install "qaechi-batch[server]"    # coordinator: qaechi-batch serve
 pip install "qaechi-batch[s3]"        # S3나 MinIO의 manifest와 리포트
 ```
 
 기본 설치에는 Kafka와 DB 드라이버가 없어서, Airflow worker처럼 호출만 하는 쪽은 가볍게 유지됩니다.
 
-## 명령 (계획)
+## 명령
 
 | 명령 | |
 |---|---|
-| `qaechi-batch serve` | coordinator: HTTP API, 발행, 결과 추적, 타임아웃 |
-| `qaechi-batch validate <manifest>` | 발행 없이 manifest 검사(**사용 가능**, 아래 참고) |
-| `qaechi-batch submit <manifest> [--wait]` | 실행 시작. `--wait`이면 실패가 너무 많을 때 종료 코드 1 |
-| `qaechi-batch status`, `wait`, `cancel`, `retry-failed` `<runId>` | 실행 조회와 제어 |
-| `qaechi-batch report <runId>` | 리포트 내려받기 |
+| `qaechi-batch serve [--host] [--port]` | coordinator: HTTP API(포트 3200), 발행, 결과 추적, 타임아웃 |
+| `qaechi-batch validate <manifest>` | 발행 없이 manifest 검사(아래 참고) |
+| `qaechi-batch submit <manifest> [--spec] [--run-id] [--wait]` | 실행 시작. `--wait`이면 성공하지 못했을 때 종료 코드 1 |
+| `qaechi-batch status`, `wait`, `pause`, `resume`, `cancel`, `retry-failed` `<runId>` | 실행 조회와 제어 |
+| `qaechi-batch runs`, `items <runId> [--status failed]` | 실행 목록, 실행의 문서 목록 |
+| `qaechi-batch report <runId>` | 리포트 내려받기(다음 단계) |
+
+클라이언트 명령은 `QAECHI_BATCH_URL`(기본 `http://127.0.0.1:3200`)에 `QAECHI_INTERNAL_TOKEN`으로 접속하고,
+`--json`을 주면 기계가 읽는 형식으로 출력합니다. manifest는 coordinator가 읽으므로 coordinator에서 닿는 경로나
+`s3://` URI를 주세요. 같은 `--run-id`로 다시 제출하면 그 실행을 돌려주므로, 스케줄러가 작업을 안전하게 재시도할 수 있습니다.
+
+```console
+$ qaechi-batch submit s3://docs/runs/2019.jsonl.gz --spec spec.yaml --run-id archive-2019 --wait
+archive-2019: running, 1200/48210 done, 410/min, about 1.9 h left
+...
+archive-2019: succeeded, 48210/48210 done, 402/min
+  failed 37, succeeded 48173
+```
+
+Python에서(기본 설치):
+
+```python
+from qaechi.batch.client import BatchClient
+
+with BatchClient() as batch:
+    run = batch.submit("s3://docs/runs/2019.jsonl.gz", {"defaults": {"docType": "contract"}},
+                       run_id="archive-2019")
+    run = batch.wait(run.run_id)
+    if not batch.ok(run):
+        raise SystemExit(f"{run.run_id}: {run.status}")
+```
+
+### HTTP API
+
+`/health`를 뺀 모든 경로에 `X-Internal-Token` 헤더가 필요합니다. API는 내부망에만 두세요.
+
+| 메서드 | 경로 | |
+|---|---|---|
+| POST | `/runs` | `{manifest, spec, runId?, name?}`: 202와 실행(`ingesting`). 같은 runId가 있으면 200, 다른 manifest나 spec이면 409 |
+| GET | `/runs`, `/runs/{runId}` | 상태, 항목 상태별 개수, 진행률(분당 처리량, 남은 시간 추정) |
+| GET | `/runs/{runId}/items?status=failed&limit&offset` | manifest 순서의 문서 목록 |
+| POST | `/runs/{runId}/pause`, `/resume`, `/cancel`, `/retry-failed` | 제어. 실행 상태가 허용하지 않으면 409 |
+| GET | `/health` | DB와 백그라운드 루프 상태. 하나라도 멈추면 503 |
 
 ## Manifest
 
@@ -120,6 +158,9 @@ parser 2.6 전 버전은 `errorCode`를 보내지 않으므로 오류 문장으�
 | `QAECHI_BATCH_SOURCE_ROOT` | | worker의 소스 루트. 절대 경로, 폴더 목록, `validate`에 씀 |
 | `QAECHI_S3_ENDPOINT_URL` | | MinIO, R2 같은 S3 호환 저장소 |
 | `QAECHI_KAFKA_CONF_*` | | librdkafka 설정. 예: SASL |
+| `QAECHI_BATCH_GROUP_ID` | `qaechi-batch` | 결과 이벤트를 읽는 consumer group |
+| `QAECHI_INTERNAL_TOKEN` | | `serve`에 필수. 클라이언트도 이 값을 보냄 |
+| `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | 클라이언트와 CLI가 접속할 coordinator 주소 |
 
 작업은 manifest 전체를 한꺼번에 보내지 않고 창(window) 크기만큼만 내보냅니다. 그래서 일시정지와 취소가 바로
 듣고, 큰 실행이 다른 작업을 밀어내지 않습니다. 작업 ID는 `qb-{runId}-{seq}-a{attempt}`이고 `runId`를 함께
@@ -127,7 +168,8 @@ parser 2.6 전 버전은 `errorCode`를 보내지 않으므로 오류 문장으�
 
 ## 요구 사항
 
-Python 3.11 이상. coordinator에는 Kafka, PostgreSQL, 큐 모드로 동작하는 qaechi-parser 2.5 이상이 필요합니다.
+Python 3.11 이상. coordinator에는 Kafka, PostgreSQL, 큐 모드로 동작하는 qaechi-parser가 필요합니다. 재시도 판단에 쓰는
+`errorCode`는 parser 2.6 이상이 보냅니다.
 
 ## 라이선스
 

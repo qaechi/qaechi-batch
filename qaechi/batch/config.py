@@ -68,3 +68,19 @@ def kafka_conf() -> dict[str, str]:
     prefix = "QAECHI_KAFKA_CONF_"
     return {k[len(prefix):].lower().replace("_", "."): v for k, v in os.environ.items()
             if k.startswith(prefix) and v}
+
+
+def internal_token() -> str:
+    token = _get("QAECHI_INTERNAL_TOKEN")
+    if not token:
+        raise MissingConfig("QAECHI_INTERNAL_TOKEN is not set (the same token as the parser's)")
+    return token
+
+
+def batch_url() -> str:
+    # Where the client and CLI find the coordinator.
+    return (_get("QAECHI_BATCH_URL") or "http://127.0.0.1:3200").rstrip("/")
+
+
+def client_token() -> str | None:
+    return _get("QAECHI_INTERNAL_TOKEN")
