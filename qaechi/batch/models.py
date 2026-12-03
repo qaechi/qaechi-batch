@@ -111,8 +111,12 @@ class Run(Model):
     manifest: str
     manifest_sha256: str | None = None
     spec: RunSpec
-    total: int = 0
+    total: int = 0                            # items, valid manifest rows
     counts: dict[str, int] = Field(default_factory=dict)  # by ItemStatus
+    invalid: int = 0                          # manifest rows that are not valid requests
+    duplicates: int = 0                       # rows repeating an earlier documentId (skipped)
+    problems: list[dict[str, Any]] = Field(default_factory=list)  # the first of those: {seq, message}
+    error: str | None = None                  # why the run failed as a whole
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None

@@ -94,6 +94,23 @@ It reads every row, reports invalid rows with their line numbers and duplicate `
 checks that a sample of sources exists (`--sample`, default 20). Exit code 1 on any problem;
 `--json` for scripts.
 
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `QAECHI_BATCH_DATABASE_URL` | `QAECHI_DATABASE_URL` | PostgreSQL for runs and items (tables `qaechi_batch_*`, created on start) |
+| `QAECHI_KAFKA_BOOTSTRAP_SERVERS` | | brokers, the same as the parser's |
+| `QAECHI_KAFKA_TOPIC_JOBS` | `qaechi.parse.jobs` | where jobs are published |
+| `QAECHI_KAFKA_TOPIC_RESULTS` | `qaechi.parse.results` | where results are read |
+| `QAECHI_BATCH_MAX_IN_FLIGHT` | `1000` | jobs on the topic at once over all runs; each run also has `maxInFlight` |
+| `QAECHI_BATCH_SOURCE_ROOT` | | the worker's source root, for absolute sources, folders and `validate` |
+| `QAECHI_S3_ENDPOINT_URL` | | MinIO, R2 or another S3-compatible store |
+| `QAECHI_KAFKA_CONF_*` | | any librdkafka setting, e.g. SASL |
+
+Jobs go out a window at a time, never the whole manifest at once: pause and cancel act at once and
+a large run does not hold back other work. Each job is `qb-{runId}-{seq}-a{attempt}` and carries
+the `runId`, so results find their run.
+
 ## Requirements
 
 Python 3.11 or later. The coordinator needs Kafka, PostgreSQL and qaechi-parser 2.5 or later in
