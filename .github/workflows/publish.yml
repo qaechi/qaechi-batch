@@ -1,0 +1,73 @@
+# Builds a tagged release and attaches the wheel and sdist to the GitHub release.
+# The container image (ghcr.io/qaechi/batch) is added here with the first release (C10).
+# PyPI upload runs only when the repo variable PYPI_PUBLISH is "true" and a trusted
+# publisher is set up on pypi.org for this workflow.
+#
+# Runs from release.yml (workflow_call) or by hand (workflow_dispatch). There is no
+# `release: published` trigger: once release-please uses a PAT, that event would fire
+# as well and the same tag would be published twice.
+name: Publish
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to publish, e.g. qaechi-batch-v0.1.0
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: pip install build && python -m build
+      # Stop if the tag and the package version disagree. release-please tags as
+      # `qaechi-batch-v0.1.0`; the check also accepts `v0.1.0`.
+      - name: Check version
+        run: |
+          version=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          case "$TAG" in
+            v"$version"|*-v"$version") ;;
+            *) echo "::error::pyproject $version does not match $TAG"; exit 1 ;;
+          esac
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  # Runs only when this workflow is started by hand. PyPI Trusted Publishing checks the
+  # top-level workflow, and attestations record it, so an upload from inside a reusable
+  # workflow fails. Releases upload from release.yml instead.
+  pypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,60 @@
+# Release flow
+#   1. Merge Conventional Commit PRs into main.
+#   2. release-please keeps a "chore(main): release x.y.z" PR open with the next
+#      version and changelog.
+#   3. Merging that PR tags vX.Y.Z, creates the GitHub release and runs publish.yml.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@v5
+        with:
+          # PRs opened with the default GITHUB_TOKEN do not start workflows, so the
+          # release PR would never get the CI checks the main ruleset requires.
+          # RELEASE_PLEASE_TOKEN: fine-grained PAT for this repo only, with Contents and
+          # Pull requests read/write. Without it the default token is used, and the
+          # release PR needs an admin bypass to merge.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+
+  # Upload to PyPI from this top-level workflow (not from publish.yml): PyPI Trusted Publishing
+  # and its attestations require the publisher to be the workflow that started the run.
+  # Trusted publisher on PyPI: workflow release.yml, environment pypi.
+  pypi:
+    needs: [release-please, publish]
+    if: needs.release-please.outputs.created == 'true' && vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

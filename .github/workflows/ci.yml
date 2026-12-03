@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      # Not editable: qaechi.* is a namespace shared with qaechi-contracts.
+      - run: python -m pip install --upgrade pip && pip install ".[dev]"
+      - run: ruff check .
+      - run: pytest
+      # The default install is the client and CLI only (Airflow workers, scripts): it must work
+      # without the server extras.
+      - name: Client install works without the extras
+        run: |
+          python -m venv /tmp/client && /tmp/client/bin/pip install -q .
+          /tmp/client/bin/qaechi-batch --version
+          /tmp/client/bin/python -c "import qaechi.batch, qaechi.contracts"
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install build twine && python -m build
+      - run: twine check --strict dist/*
+      - name: Namespace guard
+        run: |
+          python - <<'EOF'
+          import glob, sys, zipfile
+          for whl in glob.glob("dist/*.whl"):
+              if "qaechi/__init__.py" in zipfile.ZipFile(whl).namelist():
+                  sys.exit(f"{whl}: qaechi/__init__.py must not be shipped (namespace package)")
+          print("namespace OK")
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
