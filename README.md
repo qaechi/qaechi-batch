@@ -32,10 +32,67 @@ The default install has no Kafka or database drivers, so callers such as Airflow
 | Command | |
 |---|---|
 | `qaechi-batch serve` | the coordinator: HTTP API, publishing, result tracking, timeouts |
-| `qaechi-batch validate <manifest>` | check a manifest without publishing |
+| `qaechi-batch validate <manifest>` | check a manifest without publishing (**available**, see below) |
 | `qaechi-batch submit <manifest> [--wait]` | start a run; with `--wait`, exit 1 if too many documents failed |
 | `qaechi-batch status`, `wait`, `cancel`, `retry-failed` `<runId>` | follow and control a run |
 | `qaechi-batch report <runId>` | download the report |
+
+## Manifests
+
+A manifest lists the documents of a run. Rows are read as a stream, so millions of rows are fine.
+
+```jsonl
+{"documentId": "contract-2019-0001", "source": "archive/2019/0001.pdf", "docType": "contract"}
+{"documentId": "inv-77", "source": "archive/inv/77.pdf", "docType": "invoice", "period": "2019-03", "etag": "9b2c..."}
+```
+
+| Form | |
+|---|---|
+| `.jsonl` (recommended) | one parser job request per line, camelCase |
+| `.csv` | a header row with `documentId`, `source`, `docType`, `lines`, `period`, `sourceKind`, `requestedBy`, `etag`, `sha256`; `fields` come from the spec |
+| `.jsonl.gz`, `.csv.gz` | gzip |
+| `s3://bucket/prefix/`, `dir:/path` | a folder: every file is a row, `documentId` is its path, the spec's `rules` fill the rest |
+
+Manifests can be local files or `s3://` (extra `s3`; MinIO or R2 with `QAECHI_S3_ENDPOINT_URL`).
+`etag` or `sha256` is optional and lets incremental runs skip unchanged documents.
+
+`source` is relative to the parser worker's source root, as in the job contract. Set
+`QAECHI_BATCH_SOURCE_ROOT` to the same root (`s3://docs/archive` or `/data/docs`) and absolute
+sources such as `s3://docs/archive/2019/1.pdf` are made relative to it; rows outside it are rejected.
+
+A run spec holds what every document shares (YAML or JSON):
+
+```yaml
+name: archive-2019
+defaults:                 # filled in where a row has nothing
+  docType: contract
+  fields: [{name: party_a}, {name: signed_on, kind: date}]
+rules:                    # folders: the first matching glob wins
+  - match: "invoices/**/*.pdf"
+    docType: invoice
+    lines: true
+  - match: "**/*.tmp"
+    skip: true
+retry: {maxAttempts: 3, onTimeout: true}
+maxInFlight: 500
+timeoutSeconds: 2100
+failThreshold: 0.02
+```
+
+Check a manifest before running it:
+
+```console
+$ qaechi-batch validate s3://docs/runs/2019.jsonl.gz --spec spec.yaml
+manifest  s3://docs/runs/2019.jsonl.gz (jsonl)
+rows      48210
+docTypes  contract 41877, invoice 6333
+sources   20/20 sampled sources exist
+OK
+```
+
+It reads every row, reports invalid rows with their line numbers and duplicate `documentId`s, and
+checks that a sample of sources exists (`--sample`, default 20). Exit code 1 on any problem;
+`--json` for scripts.
 
 ## Requirements
 

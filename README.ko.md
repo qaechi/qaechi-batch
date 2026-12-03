@@ -30,10 +30,66 @@ pip install "qaechi-batch[s3]"        # S3나 MinIO의 manifest와 리포트
 | 명령 | |
 |---|---|
 | `qaechi-batch serve` | coordinator: HTTP API, 발행, 결과 추적, 타임아웃 |
-| `qaechi-batch validate <manifest>` | 발행 없이 manifest 검사 |
+| `qaechi-batch validate <manifest>` | 발행 없이 manifest 검사(**사용 가능**, 아래 참고) |
 | `qaechi-batch submit <manifest> [--wait]` | 실행 시작. `--wait`이면 실패가 너무 많을 때 종료 코드 1 |
 | `qaechi-batch status`, `wait`, `cancel`, `retry-failed` `<runId>` | 실행 조회와 제어 |
 | `qaechi-batch report <runId>` | 리포트 내려받기 |
+
+## Manifest
+
+manifest는 한 실행에서 처리할 문서 목록입니다. 행을 스트림으로 읽으므로 수백만 행도 괜찮습니다.
+
+```jsonl
+{"documentId": "contract-2019-0001", "source": "archive/2019/0001.pdf", "docType": "contract"}
+{"documentId": "inv-77", "source": "archive/inv/77.pdf", "docType": "invoice", "period": "2019-03", "etag": "9b2c..."}
+```
+
+| 형식 | |
+|---|---|
+| `.jsonl`(권장) | 한 줄에 parser 작업 요청 하나, camelCase |
+| `.csv` | 헤더에 `documentId`, `source`, `docType`, `lines`, `period`, `sourceKind`, `requestedBy`, `etag`, `sha256`. `fields`는 spec에서만 |
+| `.jsonl.gz`, `.csv.gz` | gzip |
+| `s3://bucket/prefix/`, `dir:/path` | 폴더: 파일 하나가 한 행이고 `documentId`는 경로, 나머지는 spec의 `rules`로 채움 |
+
+manifest는 로컬 파일이나 `s3://`(extra `s3`. MinIO, R2는 `QAECHI_S3_ENDPOINT_URL`)에 둡니다.
+`etag`나 `sha256`은 선택이며, 증분 실행에서 바뀌지 않은 문서를 건너뛰는 데 씁니다.
+
+`source`는 작업 계약대로 parser worker의 소스 루트 기준 상대 경로입니다. `QAECHI_BATCH_SOURCE_ROOT`에
+같은 루트(`s3://docs/archive`나 `/data/docs`)를 주면 `s3://docs/archive/2019/1.pdf` 같은 절대 경로를
+상대 경로로 바꾸고, 루트 밖의 행은 거부합니다.
+
+모든 문서에 공통인 설정은 실행 사양(spec)에 둡니다(YAML 또는 JSON).
+
+```yaml
+name: archive-2019
+defaults:                 # 행에 값이 없으면 채움
+  docType: contract
+  fields: [{name: party_a}, {name: signed_on, kind: date}]
+rules:                    # 폴더: 처음 맞는 glob이 적용
+  - match: "invoices/**/*.pdf"
+    docType: invoice
+    lines: true
+  - match: "**/*.tmp"
+    skip: true
+retry: {maxAttempts: 3, onTimeout: true}
+maxInFlight: 500
+timeoutSeconds: 2100
+failThreshold: 0.02
+```
+
+실행 전에 manifest를 검사하세요.
+
+```console
+$ qaechi-batch validate s3://docs/runs/2019.jsonl.gz --spec spec.yaml
+manifest  s3://docs/runs/2019.jsonl.gz (jsonl)
+rows      48210
+docTypes  contract 41877, invoice 6333
+sources   20/20 sampled sources exist
+OK
+```
+
+모든 행을 읽어 잘못된 행(줄 번호와 함께)과 중복 `documentId`를 알려 주고, 소스 일부가 실제로 있는지
+표본으로 확인합니다(`--sample`, 기본 20). 문제가 있으면 종료 코드 1이고, 스크립트용으로 `--json`이 있습니다.
 
 ## 요구 사항
 
