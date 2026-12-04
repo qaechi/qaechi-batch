@@ -62,7 +62,8 @@ dev = [
 qaechi-batch = "qaechi.batch.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/qaechi/qaechi-batch"
+Homepage = "https://qaechi.github.io/"
+Source = "https://github.com/qaechi/qaechi-batch"
 Documentation = "https://qaechi.github.io/modules/"
 Issues = "https://github.com/qaechi/qaechi-batch/issues"
 Changelog = "https://github.com/qaechi/qaechi-batch/blob/main/CHANGELOG.md"
