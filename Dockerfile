@@ -10,7 +10,7 @@
 #
 # The base image is pinned by digest and Dependabot proposes new ones. A released version is
 # rebuilt on a newer base as the next revision (for example 1.2.3-r2), see image.yml.
-FROM python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 LABEL org.opencontainers.image.source="https://github.com/qaechi/qaechi-batch" \
       org.opencontainers.image.licenses="Apache-2.0"
