@@ -14,3 +14,11 @@ updates:
       prefix: chore
     ignore:
       - dependency-name: ruff
+  # The base image digest in the Dockerfile. After merging, run the Image workflow to rebuild the
+  # released version on it (next revision); the next release uses it anyway.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore

@@ -1,0 +1,6 @@
+# Time-limited exceptions for the Trivy gate in .github/workflows/image.yml and image-scan.yml.
+#
+# Rules: only findings with no fix in any released version, scoped to the exact package or file,
+# with a reason and an expiry date of at most 31 days. When an entry expires the scan fails again
+# and forces a review. Remove the entry as soon as a fix ships.
+vulnerabilities: []

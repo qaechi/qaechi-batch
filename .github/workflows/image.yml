@@ -1,0 +1,190 @@
+# Builds ghcr.io/qaechi/batch from the PyPI release of the same version, scans it, and publishes
+# it for linux/amd64 and linux/arm64 with a keyless cosign signature, build provenance and an SBOM.
+#
+# Tags: 1.2.3-r1 never moves. 1.2.3, 1.2 and 1 point to the newest build; 1.2 and 1 move only when
+# this is the newest release in that line, so rebuilding an old version never moves them back.
+# There is no `latest`, and no major tag below 1.0 (0.2 yes, 0 no).
+#
+# Runs from release.yml after the PyPI upload, or by hand with a released version:
+#   - to publish a version released before this workflow existed;
+#   - to rebuild a released version on a newer base image and Debian updates (Dependabot bumped
+#     the base digest, or image-scan.yml opened an issue). That build is the next revision,
+#     1.2.3-r2, and 1.2.3 moves to it.
+# The Dockerfile comes from the commit this runs on (main); the package comes from PyPI.
+name: Image
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version or release tag, e.g. 1.2.3 or qaechi-batch-v1.2.3
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version on PyPI, e.g. 1.2.3
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write      # keyless signing and attestations
+  attestations: write
+
+env:
+  IMAGE: ghcr.io/qaechi/batch
+  PACKAGE: qaechi-batch
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          version="${INPUT##*v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::expected a version like 1.2.3, got $INPUT"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      # PyPI can take a few minutes to serve a file it has just accepted.
+      - name: Wait for the package on PyPI
+        run: |
+          for _ in $(seq 1 30); do
+            if pip download --quiet --no-deps --dest /tmp/pypi "$PACKAGE==$VERSION"; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::$PACKAGE $VERSION is not on PyPI"; exit 1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Choose tags
+        id: tags
+        run: |
+          # The next free revision: r1 for a new release, r2, r3 ... for rebuilds.
+          rev=1
+          while docker manifest inspect "$IMAGE:$VERSION-r$rev" >/dev/null 2>&1; do rev=$((rev + 1)); done
+          python3 - "$rev" >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os, re, sys, urllib.request
+
+          image, package, version, rev = os.environ["IMAGE"], os.environ["PACKAGE"], os.environ["VERSION"], sys.argv[1]
+          with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/json", timeout=30) as r:
+              releases = json.load(r)["releases"]
+
+          def key(v):
+              return tuple(int(x) for x in v.split("."))
+
+          final = [key(v) for v, files in releases.items()
+                   if re.fullmatch(r"\d+\.\d+\.\d+", v) and any(not f.get("yanked") for f in files)]
+          me = key(version)
+          tags = [f"{version}-r{rev}", version]
+          if max([v for v in final if v[:2] == me[:2]], default=me) <= me:
+              tags.append(".".join(map(str, me[:2])))
+          # No major tag below 1.0: there a minor release may break compatibility.
+          if me[0] > 0 and max([v for v in final if v[0] == me[0]], default=me) <= me:
+              tags.append(str(me[0]))
+          print("tags=" + ",".join(f"{image}:{t}" for t in tags))
+          print(f"revision=r{rev}")
+          EOF
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Both architectures are built and scanned before anything is pushed. The push below uses
+      # the same build cache, so it publishes the layers that were scanned.
+      - name: Build for scanning (amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,mode=max,scope=amd64
+          outputs: type=docker,dest=${{ runner.temp }}/image-amd64.tar
+      - name: Build for scanning (arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,mode=max,scope=arm64
+          outputs: type=docker,dest=${{ runner.temp }}/image-arm64.tar
+      # Fails on HIGH/CRITICAL findings that have a fix. Exceptions: .trivyignore.yaml.
+      - name: Scan (amd64)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ runner.temp }}/image-amd64.tar
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivyignores: .trivyignore.yaml
+      - name: Scan (arm64)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ runner.temp }}/image-arm64.tar
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivyignores: .trivyignore.yaml
+      # sbom: BuildKit's syft scanner attaches an SPDX SBOM per platform to the image index.
+      # Provenance comes from the GitHub attestation below instead of BuildKit's.
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: |
+            type=gha,scope=amd64
+            type=gha,scope=arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          sbom: true
+          provenance: false
+          labels: |
+            org.opencontainers.image.title=qaechi-batch
+            org.opencontainers.image.description=Runs qaechi over whole document archives with retries, progress and reports.
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.url=https://qaechi.github.io/
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.description=Runs qaechi over whole document archives with retries, progress and reports.
+            index:org.opencontainers.image.licenses=Apache-2.0
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          {
+            echo "### $IMAGE $VERSION (${{ steps.tags.outputs.revision }})"
+            echo
+            echo "Digest: \`$DIGEST\`"
+            echo
+            echo "Tags: $TAGS"
+            echo
+            echo '```bash'
+            echo "cosign verify $IMAGE@$DIGEST \\"
+            echo "  --certificate-identity https://github.com/${{ github.repository }}/.github/workflows/image.yml@refs/heads/main \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo "gh attestation verify oci://$IMAGE@$DIGEST --repo ${{ github.repository }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
