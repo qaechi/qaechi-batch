@@ -215,15 +215,28 @@ and the reports.
 | `qaechi_batch_runs{status}` | gauge: runs not finished yet |
 | `qaechi_batch_items_open{status}` | gauge: `pending` and `published` documents of those runs |
 
-## Docker
+## Container image
 
 ```bash
-docker build -t qaechi-batch .
-docker run -p 127.0.0.1:3200:3200 --env-file .env qaechi-batch
+docker run -p 127.0.0.1:3200:3200 --env-file .env ghcr.io/qaechi/batch:0.2
 ```
 
-The image has the `server`, `s3` and `otel` extras (`--build-arg EXTRAS=...` to change). For
-the whole stack (Kafka, PostgreSQL, parser workers, sink, Grafana) use
+Built from the PyPI release of the same version with every extra (`all`), for linux/amd64 and
+linux/arm64, running as a non-root user (uid 10001). Tags: `0.2.x` and `0.2` point to the newest
+build. `0.2.x-r1` never changes; a rebuild on a newer base image gets the next revision
+(`-r2`). There is no `latest`.
+
+Every image is signed with cosign (keyless) and carries build provenance and an SBOM:
+
+```bash
+cosign verify ghcr.io/qaechi/batch:0.2 \
+  --certificate-identity https://github.com/qaechi/qaechi-batch/.github/workflows/image.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/qaechi/batch:0.2 --repo qaechi/qaechi-batch
+```
+
+To build from this checkout: `docker build -t qaechi-batch .` (`--build-arg EXTRAS=...` to choose the
+extras). For the whole stack (Kafka, PostgreSQL, parser workers, sink, batch, Grafana) use
 [qaechi-stack](https://github.com/qaechi/qaechi-stack).
 
 ## Settings

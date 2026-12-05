@@ -208,16 +208,28 @@ runId를 레이블로 쓰지 않아 시계열 수가 늘지 않습니다. 실행
 | `qaechi_batch_runs{status}` | 게이지: 아직 끝나지 않은 실행 |
 | `qaechi_batch_items_open{status}` | 게이지: 그 실행들의 `pending`, `published` 문서 |
 
-## Docker
+## 컨테이너 이미지
 
 ```bash
-docker build -t qaechi-batch .
-docker run -p 127.0.0.1:3200:3200 --env-file .env qaechi-batch
+docker run -p 127.0.0.1:3200:3200 --env-file .env ghcr.io/qaechi/batch:0.2
 ```
 
-이미지에는 `server`, `s3`, `otel` extra가 들어 있습니다(`--build-arg EXTRAS=...`로 바꿈). Kafka,
-PostgreSQL, parser worker, sink, Grafana까지 한 번에 띄우려면
-[qaechi-stack](https://github.com/qaechi/qaechi-stack)을 쓰세요.
+같은 버전의 PyPI 릴리스를 모든 extra(`all`)와 함께 설치해 linux/amd64, linux/arm64용으로 빌드하며,
+non-root 사용자(uid 10001)로 실행됩니다. 태그 `0.2.x`, `0.2`는 가장 최근 빌드를 가리킵니다.
+`0.2.x-r1`은 바뀌지 않고, 새 베이스 이미지로 다시 빌드하면 다음 리비전(`-r2`)이 붙습니다. `latest`는 없습니다.
+
+모든 이미지는 cosign(keyless)으로 서명되고 빌드 출처 증명과 SBOM이 함께 올라갑니다.
+
+```bash
+cosign verify ghcr.io/qaechi/batch:0.2 \
+  --certificate-identity https://github.com/qaechi/qaechi-batch/.github/workflows/image.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/qaechi/batch:0.2 --repo qaechi/qaechi-batch
+```
+
+이 저장소에서 직접 빌드하려면 `docker build -t qaechi-batch .`을 실행합니다(`--build-arg EXTRAS=...`로
+extra 선택). Kafka, PostgreSQL, parser worker, sink, batch, Grafana까지 한 번에 기동하려면
+[qaechi-stack](https://github.com/qaechi/qaechi-stack)을 사용합니다.
 
 ## 설정
 

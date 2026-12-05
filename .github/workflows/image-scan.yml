@@ -1,0 +1,92 @@
+# Every day: scan the newest published ghcr.io/qaechi/batch image again, so vulnerabilities
+# published after the release are found. Results go to code scanning. A fixable HIGH or CRITICAL
+# finding opens an issue (label `security`); fix it by running image.yml for the same version,
+# which publishes the next revision on a newer base, or with a new release if the fix is in a
+# Python dependency.
+name: Image scan
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  security-events: write
+  issues: write
+
+env:
+  IMAGE: ghcr.io/qaechi/batch
+  PACKAGE: qaechi-batch
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Newest image
+        id: img
+        run: |
+          version=$(curl -fsS "https://pypi.org/pypi/$PACKAGE/json" | jq -r .info.version)
+          if docker manifest inspect "$IMAGE:$version" >/dev/null 2>&1; then
+            echo "ref=$IMAGE:$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$IMAGE:$version is not published yet; nothing to scan."
+          fi
+      - name: Scan for code scanning
+        if: steps.img.outputs.ref
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+        with:
+          image-ref: ${{ steps.img.outputs.ref }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: sarif
+          output: trivy.sarif
+          trivyignores: .trivyignore.yaml
+      - uses: github/codeql-action/upload-sarif@v4
+        if: steps.img.outputs.ref
+        with:
+          sarif_file: trivy.sarif
+          category: image-${{ matrix.arch }}
+      - name: Gate
+        id: gate
+        if: steps.img.outputs.ref
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+        with:
+          image-ref: ${{ steps.img.outputs.ref }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivyignores: .trivyignore.yaml
+          skip-setup-trivy: true
+      - name: Open an issue
+        if: failure() && steps.gate.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ steps.img.outputs.ref }}
+          ARCH: ${{ matrix.arch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Fixable vulnerabilities in $REF"
+          gh label create security --color B60205 --description "Security fix needed" 2>/dev/null || true
+          number=$(gh issue list --label security --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Still found on linux/$ARCH: $RUN_URL"
+            exit 0
+          fi
+          gh issue create --label security --title "$title" --body "The daily scan found HIGH or CRITICAL findings with a fix in \`$REF\` (linux/$ARCH): $RUN_URL
+
+          - Fix in the base image or Debian packages: run the **Image** workflow for this version. It publishes the next revision and moves the version tag to it.
+          - Fix in a Python dependency: raise its lower bound and release a PATCH; the release publishes a new image.
+          - No fix yet anywhere: add a scoped entry with a reason and an expiry date to \`.trivyignore.yaml\`."
