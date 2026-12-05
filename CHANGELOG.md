@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.2.0...qaechi-batch-v0.3.0) (2026-12-05)
+
+
+### Features
+
+* add JSON logs and log every run status change ([#14](https://github.com/qaechi/qaechi-batch/issues/14)) ([f8c3b04](https://github.com/qaechi/qaechi-batch/commit/f8c3b043af8f22b531fc26f6c4e4a02a7e98aecd))
+
 ## [0.2.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.1.0...qaechi-batch-v0.2.0) (2026-12-03)
 
 
