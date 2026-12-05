@@ -231,6 +231,22 @@ gh attestation verify oci://ghcr.io/qaechi/batch:0.2 --repo qaechi/qaechi-batch
 extra 선택). Kafka, PostgreSQL, parser worker, sink, batch, Grafana까지 한 번에 기동하려면
 [qaechi-stack](https://github.com/qaechi/qaechi-stack)을 사용합니다.
 
+## 로그
+
+`serve`는 실행의 상태가 바뀔 때마다(`ingesting -> running`, `running -> paused`, ... 종료) 실행 ID와 함께
+로그를 남겨, 실행 하나를 처음부터 끝까지 따라갈 수 있습니다. 기본은 일반 텍스트이고,
+`QAECHI_LOG_FORMAT=json`이면 한 줄에 JSON 객체 하나를 [ECS](https://www.elastic.co/docs/reference/ecs) 필드
+이름으로 남깁니다. HTTP 접속 로그도 같은 형식입니다.
+
+```json
+{"@timestamp": "2026-12-05T08:10:00.004Z", "log.level": "info", "log.logger": "qaechi.batch.results",
+ "message": "run nightly: running -> paused", "service.name": "qaechi-batch", "service.version": "0.3.0",
+ "process.pid": 9, "run.id": "nightly", "run.status": "paused"}
+```
+
+문서 하나에 관한 줄에는 `job.id`, `document.id`도 들어갑니다. 로그는 stderr로 나가고(stdout은 명령 출력용)
+문서 본문이나 추출 값은 남기지 않습니다.
+
 ## 설정
 
 | 변수 | 기본값 | |
@@ -248,6 +264,8 @@ extra 선택). Kafka, PostgreSQL, parser worker, sink, batch, Grafana까지 한 
 | `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | 클라이언트와 CLI가 접속할 coordinator 주소 |
 | `QAECHI_BATCH_REPORT_URI` | | 끝난 실행의 리포트를 쓸 위치. `s3://bucket/prefix`나 폴더 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | 지표를 받을 OTLP/HTTP 수집기(extra `otel`). `OTEL_SERVICE_NAME` 기본값은 `qaechi-batch` |
+| `QAECHI_LOG_FORMAT` | `text` | `json`이면 한 줄에 JSON 객체 하나([로그](#로그)) |
+| `QAECHI_LOG_LEVEL` | `serve`는 `info`, 클라이언트 명령은 `warning` | `debug`, `info`, `warning`, `error` |
 
 작업은 manifest 전체를 한꺼번에 보내지 않고 창(window) 크기만큼만 내보냅니다. 그래서 일시정지와 취소가 바로
 듣고, 큰 실행이 다른 작업을 밀어내지 않습니다. 작업 ID는 `qb-{runId}-{seq}-a{attempt}`이고 `runId`를 함께

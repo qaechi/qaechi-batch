@@ -31,7 +31,7 @@ from typing import Any
 from pydantic import ValidationError
 from qaechi.contracts import ResultEvent
 
-from . import config, telemetry
+from . import config, logs, telemetry
 from .models import FINAL_RUN_STATUSES, parse_job_id
 from .store import Store
 
@@ -157,7 +157,8 @@ def finish_if_done(conn: Any, run_id: str) -> str | None:
         status = "completed_with_failures" if failed_share > threshold else "succeeded"
     conn.execute("UPDATE qaechi_batch_runs SET status = %s, finished_at = now() WHERE run_id = %s",
                  (status, run_id))
-    log.info("run %s finished: %s %s", run_id, status, counts)
+    log.info("run %s finished: %s %s", run_id, status, counts,
+             extra=logs.fields(run_id=run_id, run_status=status))
     telemetry.run_finished(status, run["seconds"])
     return status
 
@@ -178,7 +179,8 @@ def check_timeouts(store: Store, limit: int = 1000) -> int:
             on_timeout = bool((it["retry"] or {}).get("onTimeout", True))
             outcome = _fail_or_retry(conn, it["run_id"], it["seq"], it, "no result in time", "timeout",
                                      retry_ok=on_timeout)
-            log.warning("job %s: no result in time, %s", it["job_id"], outcome)
+            log.warning("job %s: no result in time, %s", it["job_id"], outcome,
+                        extra=logs.fields(job_id=it["job_id"], run_id=it["run_id"], outcome=outcome))
             telemetry.timeout(outcome)
             runs.add(it["run_id"])
         for run_id in runs:
@@ -187,6 +189,11 @@ def check_timeouts(store: Store, limit: int = 1000) -> int:
 
 
 # -- control -------------------------------------------------------------------------------------
+
+def _changed(run_id: str, old: str, new: str) -> None:
+    """One line per status change of a run (after the change is committed)."""
+    log.info("run %s: %s -> %s", run_id, old, new, extra=logs.fields(run_id=run_id, run_status=new))
+
 
 def _lock_run(conn: Any, run_id: str) -> dict[str, Any]:
     run = conn.execute("SELECT status FROM qaechi_batch_runs WHERE run_id = %s FOR UPDATE",
@@ -205,6 +212,7 @@ def pause(store: Store, run_id: str) -> str:
         if status != "running":
             raise InvalidState(f"run {run_id} is {status}; only a running run can be paused")
         conn.execute("UPDATE qaechi_batch_runs SET status = 'paused' WHERE run_id = %s", (run_id,))
+    _changed(run_id, status, "paused")
     return "paused"
 
 
@@ -216,7 +224,9 @@ def resume(store: Store, run_id: str) -> str:
         if status != "paused":
             raise InvalidState(f"run {run_id} is {status}; only a paused run can be resumed")
         conn.execute("UPDATE qaechi_batch_runs SET status = 'running' WHERE run_id = %s", (run_id,))
-        return finish_if_done(conn, run_id) or "running"
+        new = finish_if_done(conn, run_id) or "running"
+    _changed(run_id, status, new)
+    return new
 
 
 def cancel(store: Store, run_id: str) -> str:
@@ -233,7 +243,9 @@ def cancel(store: Store, run_id: str) -> str:
         conn.execute("UPDATE qaechi_batch_items SET status = 'cancelled', next_attempt_at = NULL, "
                      "finished_at = now() WHERE run_id = %s AND status = 'pending'", (run_id,))
         conn.execute("UPDATE qaechi_batch_runs SET status = 'cancelling' WHERE run_id = %s", (run_id,))
-        return finish_if_done(conn, run_id) or "cancelling"
+        new = finish_if_done(conn, run_id) or "cancelling"
+    _changed(run_id, status, new)
+    return new
 
 
 def retry_failed(store: Store, run_id: str) -> int:
@@ -249,6 +261,9 @@ def retry_failed(store: Store, run_id: str) -> int:
             # The report is written again when the run ends again.
             conn.execute("UPDATE qaechi_batch_runs SET status = 'running', finished_at = NULL, "
                          "report_uri = NULL WHERE run_id = %s", (run_id,))
+    log.info("run %s: %d failed item(s) sent again", run_id, n, extra=logs.fields(run_id=run_id))
+    if n and status in ("succeeded", "completed_with_failures"):
+        _changed(run_id, status, "running")
     return n
 
 
@@ -275,14 +290,15 @@ def handle_message(store: Store, value: bytes | None) -> str:
     except ValidationError as exc:
         log.warning("unreadable result event skipped: %d error(s)", exc.error_count())
         return "unreadable"
-    while True:
-        try:
-            outcome = apply_result(store, event)
-            telemetry.result(outcome)
-            return outcome
-        except Exception:  # noqa: BLE001 - the database is away: hold this offset and retry
-            log.exception("job %s: could not record the result, retrying", event.job_id)
-            time.sleep(2)
+    with logs.context(job_id=event.job_id, run_id=event.run_id, document_id=event.document_id):
+        while True:
+            try:
+                outcome = apply_result(store, event)
+                telemetry.result(outcome)
+                return outcome
+            except Exception:  # noqa: BLE001 - the database is away: hold this offset and retry
+                log.exception("job %s: could not record the result, retrying", event.job_id)
+                time.sleep(2)
 
 
 def kafka_consumer() -> Any:

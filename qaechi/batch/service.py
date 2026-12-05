@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import config, publisher, report, results, telemetry
+from . import config, logs, publisher, report, results, telemetry
 from .ingest import resume_ingesting
 from .store import Store
 
@@ -111,7 +111,7 @@ def serve(host: str = "127.0.0.1", port: int = 3200) -> None:
     health = start(store, loops)
 
     app = create_app(store, token=token, health=health)
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, **logs.uvicorn_options()))
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(server, "should_exit", True))
     log.info("qaechi-batch on http://%s:%d, jobs to %s, results from %s", host, port,
