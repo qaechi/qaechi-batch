@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from typing import Any
 
@@ -82,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("-o", "--output", help="file to save to")
 
     args = parser.parse_args(argv)
+    from . import logs
+
+    # QAECHI_LOG_FORMAT=json|text and QAECHI_LOG_LEVEL (logs.py). stderr: stdout is for output.
+    logs.setup(logging.INFO if args.command == "serve" else logging.WARNING)
     if args.command == "validate":
         return _validate(args)
     if args.command == "serve":

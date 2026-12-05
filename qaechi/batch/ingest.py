@@ -26,7 +26,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from . import telemetry
+from . import logs, telemetry
 from .manifest import Manifest, ManifestError, Row, RowError
 from .models import Run, RunRequest, new_run_id
 from .results import finish_if_done
@@ -82,6 +82,8 @@ def open_run(store: Store, req: RunRequest, *,
                 (run_id, req.name, req.manifest, spec))
 
     if existing is None:
+        log.info("run %s: created, reading %s", run_id, req.manifest,
+                 extra=logs.fields(run_id=run_id, run_status="ingesting"))
         run = store.get_run(run_id)
         assert run is not None
         return run, True, lambda: _ingest(store, run_id, manifest)
@@ -154,7 +156,7 @@ def _ingest(store: Store, run_id: str, manifest: Manifest) -> None:
         _fail(store, run_id, str(exc))
         return
     except Exception as exc:  # noqa: BLE001 - S3 errors, a broken stream: the run fails, nothing else
-        log.exception("run %s: manifest ingest failed", run_id)
+        log.exception("run %s: manifest ingest failed", run_id, extra=logs.fields(run_id=run_id))
         _fail(store, run_id, f"{type(exc).__name__}: {exc}")
         return
 
@@ -168,7 +170,8 @@ def _ingest(store: Store, run_id: str, manifest: Manifest) -> None:
             (total, invalid, duplicates, json.dumps(problems), manifest.sha256, run_id))
         # Nothing to send (an empty manifest, or every document unchanged) is a finished run.
         finish_if_done(conn, run_id)
-    log.info("run %s: %d item(s) stored, %d invalid, %d duplicate", run_id, total, invalid, duplicates)
+    log.info("run %s: ingesting -> running, %d item(s) stored, %d invalid, %d duplicate", run_id, total,
+             invalid, duplicates, extra=logs.fields(run_id=run_id, run_status="running"))
 
 
 def _copy(store: Store, rows: list[tuple[Any, ...]], incremental: bool = False) -> None:
@@ -197,5 +200,5 @@ def _fail(store: Store, run_id: str, error: str) -> None:
     with store.tx() as conn:
         conn.execute("UPDATE qaechi_batch_runs SET status = 'failed', error = %s, finished_at = now() "
                      "WHERE run_id = %s", (error[:1000], run_id))
-    log.error("run %s failed: %s", run_id, error)
+    log.error("run %s failed: %s", run_id, error, extra=logs.fields(run_id=run_id, run_status="failed"))
     telemetry.run_finished("failed", None)

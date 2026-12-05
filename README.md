@@ -239,6 +239,23 @@ To build from this checkout: `docker build -t qaechi-batch .` (`--build-arg EXTR
 extras). For the whole stack (Kafka, PostgreSQL, parser workers, sink, batch, Grafana) use
 [qaechi-stack](https://github.com/qaechi/qaechi-stack).
 
+## Logs
+
+`serve` logs every status change of a run (`ingesting -> running`, `running -> paused`, ... finished)
+with its run ID, so one run can be followed from start to end. Plain text by default; with
+`QAECHI_LOG_FORMAT=json` every line is one JSON object with
+[ECS](https://www.elastic.co/docs/reference/ecs) field names, and the HTTP access lines use the same
+format:
+
+```json
+{"@timestamp": "2026-12-05T08:10:00.004Z", "log.level": "info", "log.logger": "qaechi.batch.results",
+ "message": "run nightly: running -> paused", "service.name": "qaechi-batch", "service.version": "0.3.0",
+ "process.pid": 9, "run.id": "nightly", "run.status": "paused"}
+```
+
+Lines about one document also carry `job.id` and `document.id`. Logs go to stderr (stdout is for
+command output) and never contain document text or extracted values.
+
 ## Settings
 
 | Variable | Default | |
@@ -256,6 +273,8 @@ extras). For the whole stack (Kafka, PostgreSQL, parser workers, sink, batch, Gr
 | `QAECHI_BATCH_URL` | `http://127.0.0.1:3200` | where the client and CLI find the coordinator |
 | `QAECHI_BATCH_REPORT_URI` | | where reports of finished runs are written: `s3://bucket/prefix` or a folder |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP/HTTP collector for metrics (extra `otel`); `OTEL_SERVICE_NAME` defaults to `qaechi-batch` |
+| `QAECHI_LOG_FORMAT` | `text` | `json`: one JSON object per line ([logs](#logs)) |
+| `QAECHI_LOG_LEVEL` | `info` for `serve`, `warning` for the client commands | `debug`, `info`, `warning` or `error` |
 
 Jobs go out a window at a time, never the whole manifest at once: pause and cancel act at once and
 a large run does not hold back other work. Each job is `qb-{runId}-{seq}-a{attempt}` and carries
