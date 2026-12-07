@@ -8,7 +8,7 @@
       exclude: ["/print/"]
       maxDepth: 3
       maxPages: 5000
-    attachments: [.pdf, .xlsx, .pptx, .docx]
+    attachments: [.pdf, .xlsx, .pptx, .docx, .hwpx]   # the default
     defaults: {docType: page}
     rules:
       - match: "^/notice/view"
@@ -32,7 +32,8 @@ from pydantic import Field, field_validator, model_validator
 
 from ..models import Defaults, Strict
 
-DEFAULT_ATTACHMENTS = (".pdf", ".xlsx", ".pptx", ".docx")
+# .hwpx needs qaechi-parser 2.10.0 or later on the workers.
+DEFAULT_ATTACHMENTS = (".pdf", ".xlsx", ".pptx", ".docx", ".hwpx")
 
 
 class Scope(Strict):

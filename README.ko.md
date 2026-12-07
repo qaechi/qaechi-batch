@@ -151,7 +151,7 @@ scope:
   exclude: ["/print/"]
   maxDepth: 3
   maxPages: 5000
-attachments: [.pdf, .xlsx, .pptx, .docx]
+attachments: [.pdf, .xlsx, .pptx, .docx, .hwpx]   # 기본값. .hwpx는 qaechi-parser 2.10.0 이상 필요
 defaults: {docType: page}
 rules:                              # path?query에 처음 맞는 규칙, skip: true면 manifest에서 뺌
   - match: "^/notice/view"

@@ -154,7 +154,7 @@ scope:
   exclude: ["/print/"]
   maxDepth: 3
   maxPages: 5000
-attachments: [.pdf, .xlsx, .pptx, .docx]
+attachments: [.pdf, .xlsx, .pptx, .docx, .hwpx]   # the default; .hwpx needs qaechi-parser 2.10.0+
 defaults: {docType: page}
 rules:                              # the first match on path?query wins; skip: true leaves it out
   - match: "^/notice/view"
