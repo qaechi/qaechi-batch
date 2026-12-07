@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.3.0...qaechi-batch-v0.4.0) (2026-12-07)
+
+
+### Features
+
+* add crawl and import-crawl to turn web pages into a manifest ([#16](https://github.com/qaechi/qaechi-batch/issues/16)) ([71085a9](https://github.com/qaechi/qaechi-batch/commit/71085a91a1862eb2e089346d7145f19f0c6c81b6))
+
 ## [0.3.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.2.0...qaechi-batch-v0.3.0) (2026-12-05)
 
 
