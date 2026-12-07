@@ -51,11 +51,19 @@ jobs:
             echo "::error::expected a version like 1.2.3, got $INPUT"; exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      # PyPI can take a few minutes to serve a file it has just accepted.
+      # PyPI can take a few minutes to serve a file it has just accepted, and its CDN nodes catch
+      # up one by one: one download from here does not mean the build's pip sees it too. Wait for
+      # three downloads in a row, 20 seconds apart and without pip's cache, then build.
       - name: Wait for the package on PyPI
         run: |
-          for _ in $(seq 1 30); do
-            if pip download --quiet --no-deps --dest /tmp/pypi "$PACKAGE==$VERSION"; then exit 0; fi
+          ok=0
+          for _ in $(seq 1 40); do
+            if pip download --quiet --no-deps --no-cache-dir --dest /tmp/pypi "$PACKAGE==$VERSION"; then
+              ok=$((ok + 1))
+              if [ "$ok" -ge 3 ]; then exit 0; fi
+            else
+              ok=0
+            fi
             sleep 20
           done
           echo "::error::$PACKAGE $VERSION is not on PyPI"; exit 1
