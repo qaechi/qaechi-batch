@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.5.0...qaechi-batch-v0.5.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ci:** wait until PyPI serves the release three times in a row before building the image ([#20](https://github.com/qaechi/qaechi-batch/issues/20)) ([5d72afc](https://github.com/qaechi/qaechi-batch/commit/5d72afc6d6dbc1822f08b8103e33d047e64600e5))
+
 ## [0.5.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.4.0...qaechi-batch-v0.5.0) (2026-12-07)
 
 
