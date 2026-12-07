@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.4.0...qaechi-batch-v0.5.0) (2026-12-07)
+
+
+### Features
+
+* save linked HWPX files when crawling by default ([#18](https://github.com/qaechi/qaechi-batch/issues/18)) ([d879c46](https://github.com/qaechi/qaechi-batch/commit/d879c469af723cf75407ffa326dbe4398d2de251))
+
 ## [0.4.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.3.0...qaechi-batch-v0.4.0) (2026-12-07)
 
 
