@@ -21,6 +21,7 @@ manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ─�
 pip install qaechi-batch              # 클라이언트와 CLI: submit, status, wait
 pip install "qaechi-batch[server]"    # coordinator: qaechi-batch serve
 pip install "qaechi-batch[s3]"        # S3나 MinIO의 manifest와 리포트
+pip install "qaechi-batch[crawl]"     # crawl의 sitemap, import-crawl의 WARC 파일
 ```
 
 기본 설치에는 Kafka와 DB 드라이버가 없어서, Airflow worker처럼 호출만 하는 쪽은 가볍게 유지됩니다.
@@ -31,6 +32,7 @@ pip install "qaechi-batch[s3]"        # S3나 MinIO의 manifest와 리포트
 |---|---|
 | `qaechi-batch serve [--host] [--port]` | coordinator: HTTP API(포트 3200), 발행, 결과 추적, 타임아웃 |
 | `qaechi-batch validate <manifest>` | 발행 없이 manifest 검사(아래 참고) |
+| `qaechi-batch crawl --spec --out --manifest`, `import-crawl <warc>` | 웹 페이지를 manifest로([웹 페이지](#웹-페이지) 참고) |
 | `qaechi-batch submit <manifest> [--spec] [--run-id] [--wait]` | 실행 시작. `--wait`이면 성공하지 못했을 때 종료 코드 1 |
 | `qaechi-batch status`, `wait`, `pause`, `resume`, `cancel`, `retry-failed` `<runId>` | 실행 조회와 제어 |
 | `qaechi-batch runs`, `items <runId> [--status failed]` | 실행 목록, 실행의 문서 목록 |
@@ -86,7 +88,7 @@ manifest는 한 실행에서 처리할 문서 목록입니다. 행을 스트림�
 | 형식 | |
 |---|---|
 | `.jsonl`(권장) | 한 줄에 parser 작업 요청 하나, camelCase |
-| `.csv` | 헤더에 `documentId`, `source`, `docType`, `lines`, `period`, `sourceKind`, `requestedBy`, `etag`, `sha256`. `fields`는 spec에서만 |
+| `.csv` | 헤더에 `documentId`, `source`, `docType`, `lines`, `period`, `sourceKind`, `requestedBy`, `sourceUrl`, `etag`, `sha256`. `fields`는 spec에서만 |
 | `.jsonl.gz`, `.csv.gz` | gzip |
 | `s3://bucket/prefix/`, `dir:/path` | 폴더: 파일 하나가 한 행이고 `documentId`는 경로, 나머지는 spec의 `rules`로 채움 |
 
@@ -129,6 +131,60 @@ OK
 
 모든 행을 읽어 잘못된 행(줄 번호와 함께)과 중복 `documentId`를 알려 주고, 소스 일부가 실제로 있는지
 표본으로 확인합니다(`--sample`, 기본 20). 문제가 있으면 종료 코드 1이고, 스크립트용으로 `--json`이 있습니다.
+
+## 웹 페이지
+
+parser는 저장된 파일만 읽고 URL을 직접 가져오지 않습니다. `crawl`은 실행 전 단계로, 페이지와 링크된 첨부를 소스
+저장소에 저장하고 manifest를 만듭니다.
+
+```bash
+qaechi-batch crawl --spec crawl.yaml --out s3://docs/crawl/ --manifest s3://docs/runs/site.jsonl
+qaechi-batch submit s3://docs/runs/site.jsonl --spec run.yaml --wait
+```
+
+```yaml
+seeds: [https://intranet.example.com/notice/list]
+sitemaps: [https://intranet.example.com/sitemap.xml]   # extra `crawl`
+scope:
+  hosts: [intranet.example.com]     # 이 호스트 밖으로 나가지 않음(기본: seed의 호스트)
+  include: ["^/notice/"]            # path?query에 대한 정규식
+  exclude: ["/print/"]
+  maxDepth: 3
+  maxPages: 5000
+attachments: [.pdf, .xlsx, .pptx, .docx]
+defaults: {docType: page}
+rules:                              # path?query에 처음 맞는 규칙, skip: true면 manifest에서 뺌
+  - match: "^/notice/view"
+    docType: notice
+fetch:
+  perHostRps: 1                     # 최대 10
+  timeoutSeconds: 30
+  userAgent: "qaechi-batch/{version} (+https://intranet.example.com/contact)"
+  respectRobots: true
+  allowPrivateNetworks: false       # 사내망이면 true, 이때만 respectRobots를 끌 수 있음
+```
+
+- 문서는 `{out}/{host}/{URL의 sha1}.html`(첨부는 그 확장자)로 저장하고, 옆의 `.meta.json`에 URL, 최종 URL,
+  상태, ETag, Last-Modified, Content-Type을 남깁니다.
+- manifest 행에는 `documentId`(URL 해시), `source`, `sourceUrl`, `sourceKind`(호스트), rules의 `docType`,
+  `sha256`이 들어갑니다. `sha256`은 페이지에 보이는 글자의 해시라서, 스크립트 안의 시각이나 토큰만 바뀐 페이지는
+  증분 실행에서 다시 처리하지 않습니다.
+- 같은 `--out`으로 다시 크롤링하면 If-None-Match / If-Modified-Since로 요청하고 304면 저장된 사본을 씁니다.
+  결과에는 원문 링크(`Extraction.sourceUrl`)와 값별 위치(`provenance.locator`)가 남습니다.
+- 기본으로 대상 사이트를 배려합니다: robots.txt와 Crawl-delay, 호스트당 초당 1회, 429·503의 Retry-After,
+  연속 5회 실패한 호스트는 중단, `noindex`·`nofollow` 존중.
+- 기본으로 안전하게 동작합니다: http·https만, 루프백·사설·링크 로컬·클라우드 메타데이터 주소는 거부하고
+  리다이렉트마다 다시 확인하며, 확인한 주소로만 연결합니다. 리다이렉트도 scope의 호스트를 벗어나지 않습니다.
+  로그에는 URL, 상태 코드, 크기만 남기고 본문은 남기지 않습니다.
+- `--source-root`(또는 `QAECHI_BATCH_SOURCE_ROOT`)를 주면 source를 worker 루트 기준 상대 경로로 씁니다.
+
+다른 크롤러 결과: `qaechi-batch import-crawl crawl.warc.gz --out ... --manifest ...`는 WARC 파일에서 상태
+200 응답만 가져옵니다(extra `crawl`). `--spec`을 주면 같은 scope, rules, defaults를 적용합니다. 저장해 둔 페이지
+폴더와 URL 목록은 `sourceUrl` 열이 있는 일반 CSV manifest로 쓰면 됩니다.
+
+크롤링 전에 확인하세요: 대상 사이트의 이용 약관, robots.txt, 저작권, 페이지에 담긴 개인정보. 사내망·위키,
+공공 공지·공시, 권한이 있는 페이지를 대상으로 하며, 로그인이 필요한 페이지와 JavaScript로 그리는 페이지는
+읽지 않습니다.
 
 ## 재시도와 제어
 

@@ -37,7 +37,7 @@ from .models import RunSpec
 
 FINGERPRINT_KEYS = ("sha256", "etag")
 CSV_FIELDS = ("documentId", "source", "docType", "lines", "period", "sourceKind", "requestedBy",
-              *FINGERPRINT_KEYS)
+              "sourceUrl", *FINGERPRINT_KEYS)
 
 
 @dataclass(frozen=True)

@@ -28,8 +28,8 @@ dependencies = [
   "httpx>=0.27,<1",
   # Run specs are YAML.
   "pyyaml>=6.0.2,<7",
-  # 1.1: runId on jobs, errorCode and runId on result events.
-  "qaechi-contracts>=1.1,<2",
+  # 1.1: runId on jobs, errorCode and runId on result events. 1.2: sourceUrl.
+  "qaechi-contracts>=1.2,<2",
 ]
 
 [project.optional-dependencies]
@@ -44,12 +44,17 @@ server = [
 s3 = [
   "boto3>=1.35,<2",
 ]
+# `crawl` sitemaps (defusedxml, PSF) and `import-crawl` WARC files (warcio, Apache-2.0).
+crawl = [
+  "defusedxml>=0.7.1,<1",
+  "warcio>=1.8,<2",
+]
 otel = [
   "opentelemetry-api>=1.45.2,<2",
   "opentelemetry-sdk>=1.45.2,<2",
   "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
 ]
-all = ["qaechi-batch[server,s3,otel]"]
+all = ["qaechi-batch[server,s3,otel,crawl]"]
 dev = [
   "qaechi-batch[all]",
   "pytest>=8,<10",

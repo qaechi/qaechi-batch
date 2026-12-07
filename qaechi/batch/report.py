@@ -35,7 +35,7 @@ FORMATS = ("json", "csv", "html")
 MAX_FAILURES = 10_000          # in report.json; items.csv has all of them
 HTML_FAILURES = 500
 CSV_COLUMNS = ("seq", "documentId", "source", "docType", "status", "attempt", "jobId", "resultId",
-               "groundedness", "errorCode", "error", "publishedAt", "finishedAt")
+               "groundedness", "errorCode", "error", "publishedAt", "finishedAt", "sourceUrl")
 FILES = {"json": "report.json", "csv": "items.csv", "html": "report.html"}
 MEDIA_TYPES = {"json": "application/json", "csv": "text/csv; charset=utf-8",
                "html": "text/html; charset=utf-8"}
@@ -61,6 +61,7 @@ def summary(store: Any, run_id: str, *, now: datetime | None = None) -> dict[str
             (run_id,)).fetchone()["n"]
         failures = conn.execute(
             "SELECT seq, document_id, request->>'source' AS source, request->>'docType' AS doc_type, "
+            "request->>'sourceUrl' AS source_url, "
             "error_code, error, attempt FROM qaechi_batch_items WHERE run_id = %s AND status = 'failed' "
             "ORDER BY seq LIMIT %s", (run_id, MAX_FAILURES + 1)).fetchall()
 
@@ -85,7 +86,7 @@ def summary(store: Any, run_id: str, *, now: datetime | None = None) -> dict[str
                    for e in errors],
         "docTypes": [{"docType": k or None, **v} for k, v in sorted(by_type.items())],
         "failures": [{"seq": f["seq"], "documentId": f["document_id"], "source": f["source"],
-                      "docType": f["doc_type"], "errorCode": f["error_code"], "error": _clip(f["error"]),
+                      "sourceUrl": f["source_url"], "docType": f["doc_type"], "errorCode": f["error_code"], "error": _clip(f["error"]),
                       "attempt": f["attempt"]} for f in failures[:MAX_FAILURES]],
         "failuresTruncated": len(failures) > MAX_FAILURES,
     }
@@ -101,12 +102,13 @@ def csv_chunks(store: Any, run_id: str, *, batch: int = 2000) -> Iterator[str]:
         cur.itersize = batch
         cur.execute(
             "SELECT seq, document_id, request->>'source' AS source, request->>'docType' AS doc_type, "
-            "status, attempt, job_id, result_id, groundedness, error_code, error, published_at, finished_at "
+            "status, attempt, job_id, result_id, groundedness, error_code, error, published_at, finished_at, "
+            "request->>'sourceUrl' AS source_url "
             "FROM qaechi_batch_items WHERE run_id = %s ORDER BY seq", (run_id,))
         for n, r in enumerate(cur, 1):
             writer.writerow([r["seq"], r["document_id"], r["source"], r["doc_type"], r["status"],
                              r["attempt"], r["job_id"], r["result_id"], r["groundedness"], r["error_code"],
-                             r["error"], _iso(r["published_at"]), _iso(r["finished_at"])])
+                             r["error"], _iso(r["published_at"]), _iso(r["finished_at"]), r["source_url"]])
             if n % batch == 0:
                 yield out.getvalue()
                 out.seek(0)
@@ -232,7 +234,7 @@ def render_html(report: dict[str, Any]) -> str:
                       "</p>" if more else ""))
         out.append("<table><tr><th class=\"n\">row</th><th>documentId</th><th>source</th><th>errorCode</th>"
                    "<th class=\"n\">attempts</th><th>error</th></tr>")
-        out += [f"<tr><td class=\"n\">{f['seq']}</td><td>{e(f['documentId'])}</td><td>{e(f['source'] or '')}"
+        out += [f"<tr><td class=\"n\">{f['seq']}</td><td>{e(f['documentId'])}</td><td>{_source_cell(f)}"
                 f"</td><td><code>{e(f['errorCode'] or '')}</code></td><td class=\"n\">{f['attempt']}</td>"
                 f"<td>{e(f['error'] or '')}</td></tr>" for f in failures[:HTML_FAILURES]]
         out.append("</table>")
@@ -243,6 +245,16 @@ def render_html(report: dict[str, Any]) -> str:
         out.append("</table>")
     out.append("<p class=\"muted\">qaechi-batch report " + e(REPORT_VERSION) + "</p></body></html>")
     return "\n".join(out)
+
+
+def _source_cell(failure: dict[str, Any]) -> str:
+    """The source, linked to the page it came from when the row has an http(s) sourceUrl."""
+    source = html.escape(failure.get("source") or "")
+    url = failure.get("sourceUrl") or ""
+    if not url.lower().startswith(("http://", "https://")):
+        return source
+    return (f"<a href=\"{html.escape(url, quote=True)}\" rel=\"noopener noreferrer\">"
+            f"{source or html.escape(url)}</a>")
 
 
 # -- writing -------------------------------------------------------------------------------------
