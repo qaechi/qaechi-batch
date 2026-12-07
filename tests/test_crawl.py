@@ -218,6 +218,8 @@ def test_spec_rules():
         CrawlSpec.model_validate({"seeds": ["https://a.example/"], "scope": {"include": ["("]}})
     spec = CrawlSpec.model_validate({"seeds": ["https://A.example/x"], "attachments": ["PDF"]})
     assert spec.scope.hosts == ["a.example"] and spec.attachments == [".pdf"]
+    # Hancom Office files are attachments by default (qaechi-parser 2.10.0 reads .hwpx).
+    assert ".hwpx" in CrawlSpec.model_validate({"seeds": ["https://a.example/"]}).attachments
 
 
 def test_page_reading_and_urls():
