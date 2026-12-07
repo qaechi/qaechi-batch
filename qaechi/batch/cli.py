@@ -1,6 +1,8 @@
 """Command line.
 
   qaechi-batch validate <manifest> [--spec spec.yaml]      check a manifest without publishing
+  qaechi-batch crawl --spec crawl.yaml --out <dir|s3://> --manifest <file>   fetch a site
+  qaechi-batch import-crawl <file.warc[.gz]> --out ... --manifest ...       from another crawler
   qaechi-batch serve [--host] [--port]                     the coordinator (extra `server`)
   qaechi-batch submit <manifest> [--spec] [--wait]         start a run
   qaechi-batch status|wait|pause|resume|cancel|retry-failed <runId>
@@ -39,6 +41,20 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--source-root", help="the worker's source root (default: QAECHI_BATCH_SOURCE_ROOT)")
     v.add_argument("--sample", type=int, default=20, help="sources to check for existence (0: none)")
     v.add_argument("--json", action="store_true", help="print the result as JSON")
+
+    cr = sub.add_parser("crawl", help="fetch a site into the source store and write a manifest",
+                        description="Fetch pages and their attachments within the spec's scope, save them "
+                                    "under --out and write a JSONL manifest for submit. Respects "
+                                    "robots.txt and paces requests per host. Exit 1 when nothing was "
+                                    "saved.")
+    cr.add_argument("--spec", required=True, help="crawl spec, YAML or JSON")
+    _crawl_out(cr)
+    ic = sub.add_parser("import-crawl", help="turn a WARC file into snapshots and a manifest",
+                        description="Read response records (status 200) from a WARC file and save them "
+                                    "like crawl does. Without --spec every host is kept.")
+    ic.add_argument("warc", help="a .warc or .warc.gz file")
+    ic.add_argument("--spec", help="crawl spec for scope, attachments, rules and defaults")
+    _crawl_out(ic)
 
     s = sub.add_parser("serve", help="run the coordinator: HTTP API, publishing, results, timeouts")
     s.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
@@ -89,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     logs.setup(logging.INFO if args.command == "serve" else logging.WARNING)
     if args.command == "validate":
         return _validate(args)
+    if args.command in ("crawl", "import-crawl"):
+        return _crawl(args)
     if args.command == "serve":
         from .service import serve
 
@@ -111,6 +129,40 @@ def main(argv: list[str] | None = None) -> int:
             print(f"qaechi-batch: {exc}", file=sys.stderr)
             return 2
         raise
+
+
+def _crawl_out(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--out", required=True, help="where snapshots go: a folder or s3://bucket/prefix/")
+    p.add_argument("--manifest", required=True, help="the JSONL manifest to write (local or s3://)")
+    p.add_argument("--source-root", help="write sources relative to the worker's source root "
+                                         "(default: QAECHI_BATCH_SOURCE_ROOT; unset = absolute)")
+    p.add_argument("--json", action="store_true", help="print the counts as JSON")
+
+
+def _crawl(args: argparse.Namespace) -> int:
+    from pydantic import ValidationError
+
+    from . import config
+    from .crawl import CrawlSpec, crawl, import_warc, load_crawl_spec, stats_json, stats_text
+
+    try:
+        spec = load_crawl_spec(args.spec) if args.spec else CrawlSpec()
+    except (OSError, ValueError) as exc:
+        detail = f"{exc.errors()[0]['loc']} {exc.errors()[0]['msg']}"             if isinstance(exc, ValidationError) else str(exc)
+        print(f"spec {args.spec}: {detail}", file=sys.stderr)
+        return 2
+    root = args.source_root or config.source_root()
+    try:
+        if args.command == "crawl":
+            stats = crawl(spec, args.out, args.manifest, source_root=root)
+        else:
+            stats = import_warc(args.warc, spec, args.out, args.manifest, source_root=root)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"qaechi-batch {args.command}: {exc}", file=sys.stderr)
+        return 2
+    print(stats_json(stats) if args.json else stats_text(stats))
+    print(f"manifest: {args.manifest}", file=sys.stderr)
+    return 0 if stats.pages + stats.attachments else 1
 
 
 def _wait_args(p: argparse.ArgumentParser, with_flag: bool = False) -> None:

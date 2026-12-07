@@ -22,6 +22,7 @@ manifest ──▶ qaechi-batch serve ──jobs──▶ qaechi.parse.jobs ─�
 pip install qaechi-batch              # client and CLI: submit, status, wait
 pip install "qaechi-batch[server]"    # the coordinator: qaechi-batch serve
 pip install "qaechi-batch[s3]"        # manifests and reports in S3 or MinIO
+pip install "qaechi-batch[crawl]"     # sitemaps for crawl, WARC files for import-crawl
 ```
 
 The default install has no Kafka or database drivers, so callers such as Airflow workers stay light.
@@ -32,6 +33,7 @@ The default install has no Kafka or database drivers, so callers such as Airflow
 |---|---|
 | `qaechi-batch serve [--host] [--port]` | the coordinator: HTTP API (port 3200), publishing, result tracking, timeouts |
 | `qaechi-batch validate <manifest>` | check a manifest without publishing (see below) |
+| `qaechi-batch crawl --spec --out --manifest`, `import-crawl <warc>` | web pages into a manifest (see [Web pages](#web-pages)) |
 | `qaechi-batch submit <manifest> [--spec] [--run-id] [--wait]` | start a run; with `--wait`, exit 1 unless it succeeded |
 | `qaechi-batch status`, `wait`, `pause`, `resume`, `cancel`, `retry-failed` `<runId>` | follow and control a run |
 | `qaechi-batch runs`, `items <runId> [--status failed]` | list runs, list a run's documents |
@@ -88,7 +90,7 @@ A manifest lists the documents of a run. Rows are read as a stream, so millions 
 | Form | |
 |---|---|
 | `.jsonl` (recommended) | one parser job request per line, camelCase |
-| `.csv` | a header row with `documentId`, `source`, `docType`, `lines`, `period`, `sourceKind`, `requestedBy`, `etag`, `sha256`; `fields` come from the spec |
+| `.csv` | a header row with `documentId`, `source`, `docType`, `lines`, `period`, `sourceKind`, `requestedBy`, `sourceUrl`, `etag`, `sha256`; `fields` come from the spec |
 | `.jsonl.gz`, `.csv.gz` | gzip |
 | `s3://bucket/prefix/`, `dir:/path` | a folder: every file is a row, `documentId` is its path, the spec's `rules` fill the rest |
 
@@ -132,6 +134,61 @@ OK
 It reads every row, reports invalid rows with their line numbers and duplicate `documentId`s, and
 checks that a sample of sources exists (`--sample`, default 20). Exit code 1 on any problem;
 `--json` for scripts.
+
+## Web pages
+
+The parser reads only stored files and never fetches a URL. `crawl` is the step before a run: it
+saves pages and their linked attachments to the source store and writes a manifest.
+
+```bash
+qaechi-batch crawl --spec crawl.yaml --out s3://docs/crawl/ --manifest s3://docs/runs/site.jsonl
+qaechi-batch submit s3://docs/runs/site.jsonl --spec run.yaml --wait
+```
+
+```yaml
+seeds: [https://intranet.example.com/notice/list]
+sitemaps: [https://intranet.example.com/sitemap.xml]   # extra `crawl`
+scope:
+  hosts: [intranet.example.com]     # never leaves these hosts (default: the seeds' hosts)
+  include: ["^/notice/"]            # regular expressions on path?query
+  exclude: ["/print/"]
+  maxDepth: 3
+  maxPages: 5000
+attachments: [.pdf, .xlsx, .pptx, .docx]
+defaults: {docType: page}
+rules:                              # the first match on path?query wins; skip: true leaves it out
+  - match: "^/notice/view"
+    docType: notice
+fetch:
+  perHostRps: 1                     # at most 10
+  timeoutSeconds: 30
+  userAgent: "qaechi-batch/{version} (+https://intranet.example.com/contact)"
+  respectRobots: true
+  allowPrivateNetworks: false       # true for an intranet; only then may respectRobots be false
+```
+
+- Each document is saved as `{out}/{host}/{sha1 of the URL}.html` (or the attachment's extension)
+  with a `.meta.json` holding the URL, final URL, status, ETag, Last-Modified and Content-Type.
+- Manifest rows carry `documentId` (the URL hash), `source`, `sourceUrl`, `sourceKind` (the host),
+  `docType` from the rules, and `sha256`: the hash of the page's visible text, so a page whose only
+  change is a timestamp or token in a script does not run again in an incremental run.
+- A crawl over the same `--out` asks with If-None-Match / If-Modified-Since and keeps the stored copy
+  on 304. Results link back to the page: `Extraction.sourceUrl`, and `provenance.locator` per value.
+- Polite by default: robots.txt with Crawl-delay, one request per second per host, Retry-After on
+  429 and 503, a host is given up after five failures in a row, `noindex` and `nofollow` are honoured.
+- Safe by default: http and https only; loopback, private, link-local and cloud metadata addresses
+  are refused, checked again on every redirect, and the connection goes to the checked address.
+  Redirects never leave the scope's hosts. Logs carry URLs, status codes and sizes, never content.
+- `--source-root` (or `QAECHI_BATCH_SOURCE_ROOT`) writes sources relative to the worker's root.
+
+From another crawler: `qaechi-batch import-crawl crawl.warc.gz --out ... --manifest ...` keeps the
+status-200 responses of a WARC file (extra `crawl`), with the same scope, rules and defaults when
+`--spec` is given. A folder of saved pages plus a URL list works as an ordinary CSV manifest with a
+`sourceUrl` column.
+
+Before crawling a site, check that you may: its terms of use, robots.txt, copyright and the
+personal data the pages hold. Crawl intranets, wikis, public notices and pages you have rights to;
+pages behind a login and pages that need JavaScript to draw are not read.
 
 ## Retries and control
 
