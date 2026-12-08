@@ -86,20 +86,39 @@ class RunSpec(Strict):
     incremental: bool = False
 
 
-def load_spec(path: str | os.PathLike[str] | None) -> RunSpec:
-    """Read a spec file (.yaml, .yml or .json). None gives the defaults."""
-    if path is None:
-        return RunSpec()
+def read_spec_file(path: str | os.PathLike[str]) -> Any:
+    """Parse a .json, .yaml or .yml spec file. Syntax errors become a ValueError of one line
+    with the line and column, never a parser traceback."""
     text = open(path, encoding="utf-8").read()
     if str(path).lower().endswith(".json"):
         import json
 
-        data = json.loads(text)
-    else:
-        import yaml
+        return json.loads(text)  # JSONDecodeError is a ValueError that names line and column
+    import yaml
 
-        data = yaml.safe_load(text)
-    return RunSpec.model_validate(data or {})
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(yaml_error_text(exc)) from None
+
+
+def yaml_error_text(exc: Exception) -> str:
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+    text = f"YAML syntax error{where}: {problem}"
+    if "escape" in problem:
+        # The usual case: a regular expression such as "\.csv$" in double quotes.
+        text += (" (a backslash in double quotes starts an escape;"
+                 " put regular expressions in single quotes)")
+    return text
+
+
+def load_spec(path: str | os.PathLike[str] | None) -> RunSpec:
+    """Read a spec file (.yaml, .yml or .json). None gives the defaults."""
+    if path is None:
+        return RunSpec()
+    return RunSpec.model_validate(read_spec_file(path) or {})
 
 
 # -- runs and items ------------------------------------------------------------------------------

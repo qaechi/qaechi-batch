@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
-from ..models import Defaults, Strict
+from ..models import Defaults, Strict, read_spec_file
 
 # .hwpx needs qaechi-parser 2.10.0 or later on the workers.
 DEFAULT_ATTACHMENTS = (".pdf", ".xlsx", ".pptx", ".docx", ".hwpx")
@@ -138,13 +138,4 @@ class CrawlSpec(Strict):
 
 def load_crawl_spec(path: str | os.PathLike[str]) -> CrawlSpec:
     """Read crawl.yaml (or .json)."""
-    text = open(path, encoding="utf-8").read()
-    if str(path).lower().endswith(".json"):
-        import json
-
-        data = json.loads(text)
-    else:
-        import yaml
-
-        data = yaml.safe_load(text)
-    return CrawlSpec.model_validate(data or {})
+    return CrawlSpec.model_validate(read_spec_file(path) or {})

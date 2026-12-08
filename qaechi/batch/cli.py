@@ -117,6 +117,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from .client import BatchError
 
+    if args.command == "submit":
+        from .models import load_spec
+
+        try:  # before connecting: a broken spec is for the caller to fix, not a server error
+            args.spec_loaded = load_spec(args.spec)
+        except (OSError, ValueError) as exc:
+            print(f"spec {args.spec}: {spec_error_text(exc)}", file=sys.stderr)
+            return 2
     try:
         return _client_command(args)
     except BatchError as exc:
@@ -140,7 +148,6 @@ def _crawl_out(p: argparse.ArgumentParser) -> None:
 
 
 def _crawl(args: argparse.Namespace) -> int:
-    from pydantic import ValidationError
 
     from . import config
     from .crawl import CrawlSpec, crawl, import_warc, load_crawl_spec, stats_json, stats_text
@@ -148,8 +155,7 @@ def _crawl(args: argparse.Namespace) -> int:
     try:
         spec = load_crawl_spec(args.spec) if args.spec else CrawlSpec()
     except (OSError, ValueError) as exc:
-        detail = f"{exc.errors()[0]['loc']} {exc.errors()[0]['msg']}"             if isinstance(exc, ValidationError) else str(exc)
-        print(f"spec {args.spec}: {detail}", file=sys.stderr)
+        print(f"spec {args.spec}: {spec_error_text(exc)}", file=sys.stderr)
         return 2
     root = args.source_root or config.source_root()
     try:
@@ -173,6 +179,20 @@ def _wait_args(p: argparse.ArgumentParser, with_flag: bool = False) -> None:
     p.add_argument("--json", action="store_true")
 
 
+def spec_error_text(exc: Exception) -> str:
+    """One line for a spec that could not be read: a missing file, bad syntax or a bad value."""
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "spec"
+        more = f" (and {exc.error_count() - 1} more)" if exc.error_count() > 1 else ""
+        return f"{where}: {first['msg']}{more}"
+    if isinstance(exc, FileNotFoundError):
+        return "file not found"
+    return str(exc)
+
+
 def make_client(args: argparse.Namespace) -> Any:
     from .client import BatchClient
 
@@ -183,9 +203,7 @@ def _client_command(args: argparse.Namespace) -> int:
     with make_client(args) as client:
         cmd = args.command
         if cmd == "submit":
-            from .models import load_spec
-
-            run = client.submit(args.manifest, load_spec(args.spec), run_id=args.run_id, name=args.name)
+            run = client.submit(args.manifest, args.spec_loaded, run_id=args.run_id, name=args.name)
             if not args.wait:
                 _show(run, args.json)
                 return 0
@@ -293,8 +311,6 @@ def _show(run: Any, as_json: bool) -> None:
 
 
 def _validate(args: argparse.Namespace) -> int:
-    from pydantic import ValidationError
-
     from .manifest import Manifest
     from .models import load_spec
     from .validate import format_text, validate
@@ -302,9 +318,7 @@ def _validate(args: argparse.Namespace) -> int:
     try:
         spec = load_spec(args.spec)
     except (OSError, ValueError) as exc:  # missing file, YAML/JSON syntax, ValidationError
-        detail = f"{exc.error_count()} error(s): {exc.errors()[0]['loc']} {exc.errors()[0]['msg']}" \
-            if isinstance(exc, ValidationError) else str(exc)
-        print(f"spec {args.spec}: {detail}", file=sys.stderr)
+        print(f"spec {args.spec}: {spec_error_text(exc)}", file=sys.stderr)
         return 2
     report = validate(Manifest(args.manifest, spec, args.source_root), sample=max(0, args.sample))
     print(json.dumps(report.to_json(), ensure_ascii=False, indent=2) if args.json else format_text(report))
