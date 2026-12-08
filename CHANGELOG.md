@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.5.1...qaechi-batch-v0.5.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* report spec syntax errors as one line with the line and column instead of a traceback ([#22](https://github.com/qaechi/qaechi-batch/issues/22)) ([a897980](https://github.com/qaechi/qaechi-batch/commit/a897980cc7702189ed9d16f559d7f3218a4b3982))
+
 ## [0.5.1](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.5.0...qaechi-batch-v0.5.1) (2026-12-07)
 
 
