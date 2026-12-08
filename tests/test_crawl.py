@@ -278,3 +278,38 @@ def test_report_links_only_web_sources():
         '<a href="https://x.example/?a=1&amp;b=&lt;2&gt;" rel="noopener noreferrer">a/b.html</a>')
     assert _source_cell({"source": "a<b", "sourceUrl": "javascript:alert(1)"}) == "a&lt;b"
     assert _source_cell({"source": "a.pdf", "sourceUrl": None}) == "a.pdf"
+
+
+# A regular expression in double quotes: YAML reads the backslash as an unknown escape.
+BAD_REGEX = """seeds: [https://a.example/]
+rules:
+  - match: "\\.csv$"
+    docType: ledger
+"""
+
+
+def test_spec_syntax_error_is_one_line_with_a_hint(tmp_path, capsys, monkeypatch):
+    spec = tmp_path / "crawl.yaml"
+    spec.write_text(BAD_REGEX, encoding="utf-8")
+    assert main(["crawl", "--spec", str(spec), "--out", str(tmp_path / "out"),
+                 "--manifest", str(tmp_path / "m.jsonl")]) == 2
+    err = capsys.readouterr().err.strip()
+    assert "\n" not in err and "Traceback" not in err
+    assert "YAML syntax error at line 3, column 14" in err and "single quotes" in err
+    # validate and submit read their run spec the same way; submit stops before connecting.
+    monkeypatch.setenv("QAECHI_BATCH_URL", "http://127.0.0.1:9")
+    for argv in (["validate", str(tmp_path / "m.jsonl"), "--spec", str(spec)],
+                 ["submit", str(tmp_path / "m.jsonl"), "--spec", str(spec)]):
+        assert main(argv) == 2
+        assert capsys.readouterr().err.strip().endswith("put regular expressions in single quotes)")
+
+
+def test_spec_value_and_missing_file_errors_are_one_line(tmp_path, capsys):
+    spec = tmp_path / "crawl.yaml"
+    spec.write_text("seeds: [https://a.example/]\nscope: {maxDepth: -1, maxPages: 0}\n", encoding="utf-8")
+    args = ["--out", str(tmp_path / "out"), "--manifest", str(tmp_path / "m.jsonl")]
+    assert main(["crawl", "--spec", str(spec), *args]) == 2
+    assert capsys.readouterr().err.strip().endswith(
+        "scope.maxDepth: Input should be greater than or equal to 0 (and 1 more)")
+    assert main(["crawl", "--spec", str(tmp_path / "nope.yaml"), *args]) == 2
+    assert capsys.readouterr().err.strip().endswith("nope.yaml: file not found")
