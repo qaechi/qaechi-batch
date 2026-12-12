@@ -5,4 +5,4 @@ document to the parser's Kafka topic within an in-flight window, follows the res
 and times out jobs, and reports per run. The default install is the client and CLI that call it.
 """
 
-__version__ = "0.5.2"  # x-release-please-version
+__version__ = "0.6.0"  # x-release-please-version
