@@ -141,7 +141,8 @@ The parser reads only stored files and never fetches a URL. `crawl` is the step 
 saves pages and their linked attachments to the source store and writes a manifest.
 
 ```bash
-qaechi-batch crawl --spec crawl.yaml --out s3://docs/crawl/ --manifest s3://docs/runs/site.jsonl
+qaechi-batch crawl --spec crawl.yaml --out s3://docs/crawl/ --manifest s3://docs/runs/site.jsonl \
+  --changes s3://docs/runs/site-changes.jsonl
 qaechi-batch submit s3://docs/runs/site.jsonl --spec run.yaml --wait
 ```
 
@@ -155,6 +156,10 @@ scope:
   maxDepth: 3
   maxPages: 5000
 attachments: [.pdf, .xlsx, .pptx, .docx, .hwpx]   # the default; .hwpx needs qaechi-parser 2.10.0+
+downloads: ["(?i)file_?down", "(?i)download\\.(do|php|jsp|aspx?)"]   # the default
+links:                              # links written as script calls; the script is never run
+  - match: "fn_view\\('(\\d+)'\\)"     # found in href="javascript:..." and onclick
+    url: "/notice/view?id={1}"      # {1}, {2} or {name}: the groups of match
 defaults: {docType: page}
 rules:                              # the first match on path?query wins; skip: true leaves it out
   - match: "^/notice/view"
@@ -172,6 +177,15 @@ fetch:
 - Manifest rows carry `documentId` (the URL hash), `source`, `sourceUrl`, `sourceKind` (the host),
   `docType` from the rules, and `sha256`: the hash of the page's visible text, so a page whose only
   change is a timestamp or token in a script does not run again in an incremental run.
+- Files are recognised even when the URL does not name them. A link whose path?query matches
+  `downloads` (eGovFramework `FileDown.do?atchFileId=...` and the like) is fetched as a file from
+  any path of the scope's hosts, and a page link that answers with a file is kept too. The kind
+  comes from the URL, then the Content-Disposition file name, then a specific Content-Type, then
+  the first bytes (PDF; HWPX, DOCX, XLSX and PPTX by the parts inside the ZIP). Only kinds listed
+  in `attachments` are kept.
+- `links` turns script links into URLs: where `match` is found in an `href="javascript:..."` or an
+  `onclick` (on any element, a table row included), `url` with the groups filled in is followed.
+  Values are percent-encoded. Links with `rel="nofollow"` are not followed.
 - A crawl over the same `--out` asks with If-None-Match / If-Modified-Since and keeps the stored copy
   on 304. Results link back to the page: `Extraction.sourceUrl`, and `provenance.locator` per value.
 - Polite by default: robots.txt with Crawl-delay, one request per second per host, Retry-After on
@@ -181,9 +195,29 @@ fetch:
   Redirects never leave the scope's hosts. Logs carry URLs, status codes and sizes, never content.
 - `--source-root` (or `QAECHI_BATCH_SOURCE_ROOT`) writes sources relative to the worker's root.
 
+What changed since the last crawl: every crawl compares its documents with the previous crawl over
+the same `--out` (kept in `{out}/_crawl/state.json`) and prints the counts. `--changes <file>`
+writes one JSONL row per difference:
+
+```json
+{"change": "changed", "sourceUrl": "https://intranet.example.com/notice/view?id=7",
+ "documentId": "…", "docType": "notice", "source": "…", "sha256": "…", "previousSha256": "…"}
+```
+
+| `change` | When |
+|---|---|
+| `new` | not in the previous crawl (the first crawl reports every document as new) |
+| `changed` | its `sha256` differs: the visible text of a page, the bytes of a file |
+| `gone` | the site answered 404 or 410 (`reason: status_404`), or a complete crawl no longer reached it (`reason: not_in_crawl`: unlinked, now noindex, or left out by a rule) |
+
+A crawl that stopped early (`maxPages` reached, a host given up, network errors, 429 or 5xx
+answers) prints a warning and reports `"complete": false`: documents it did not reach stay in the
+state and are compared again next time instead of being reported as gone. Use one `--out` per crawl
+spec. `import-crawl` takes `--changes` too.
+
 From another crawler: `qaechi-batch import-crawl crawl.warc.gz --out ... --manifest ...` keeps the
-status-200 responses of a WARC file (extra `crawl`), with the same scope, rules and defaults when
-`--spec` is given. A folder of saved pages plus a URL list works as an ordinary CSV manifest with a
+status-200 responses of a WARC file (extra `crawl`), with the same scope, downloads, links, rules
+and defaults when `--spec` is given. A folder of saved pages plus a URL list works as an ordinary CSV manifest with a
 `sourceUrl` column.
 
 Before crawling a site, check that you may: its terms of use, robots.txt, copyright and the

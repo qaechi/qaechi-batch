@@ -10,9 +10,14 @@ from __future__ import annotations
 import codecs
 import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit, urlunsplit
+
+if TYPE_CHECKING:
+    from .spec import LinkRule
 
 SKIP_TEXT = {"script", "style", "noscript", "template", "svg", "head", "title"}
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)""", re.I)
@@ -27,9 +32,11 @@ class PageInfo:
 
 
 class _Reader(HTMLParser):
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, scripted: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.base = base
+        self.scripted = scripted          # keep script links for the spec's `links` rules
+        self.calls: list[str] = []        # href="javascript:..." and onclick values
         self.info = PageInfo()
         self.text: list[str] = []
         self.skip = 0
@@ -42,9 +49,15 @@ class _Reader(HTMLParser):
             words = {w.strip() for w in a.get("content", "").lower().split(",")}
             self.info.noindex |= bool(words & {"noindex", "none"})
             self.info.nofollow |= bool(words & {"nofollow", "none"})
-        elif tag in ("a", "area") and a.get("href"):
-            if "nofollow" not in a.get("rel", "").lower().split():
-                self.info.links.append(urljoin(self.base, a["href"].strip()))
+        followed = "nofollow" not in a.get("rel", "").lower().split()
+        href = a.get("href", "").strip() if tag in ("a", "area") else ""
+        if href and followed:
+            if not href.lower().startswith("javascript:"):
+                self.info.links.append(urljoin(self.base, href))
+            elif self.scripted:
+                self.calls.append(href)
+        if self.scripted and followed and a.get("onclick"):
+            self.calls.append(a["onclick"])
         if tag in SKIP_TEXT:
             self.skip += 1
 
@@ -82,10 +95,15 @@ def decode(body: bytes, content_type: str | None) -> str:
         return body.decode("cp949", errors="replace")
 
 
-def read_page(body: bytes, url: str, content_type: str | None) -> PageInfo:
-    reader = _Reader(url)
+def read_page(body: bytes, url: str, content_type: str | None,
+              link_rules: Sequence[LinkRule] = ()) -> PageInfo:
+    reader = _Reader(url, scripted=bool(link_rules))
     reader.feed(decode(body, content_type))
     reader.close()
+    for call in reader.calls:
+        for rule in link_rules:
+            for found in rule.rx.finditer(call):
+                reader.info.links.append(urljoin(reader.base, rule.expand(found)))
     text = " ".join(" ".join(reader.text).split())
     reader.info.text_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return reader.info

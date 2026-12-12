@@ -9,6 +9,10 @@
       maxDepth: 3
       maxPages: 5000
     attachments: [.pdf, .xlsx, .pptx, .docx, .hwpx]   # the default
+    downloads: ["(?i)file_?down", "(?i)download\\.(do|php|jsp|aspx?)"]   # the default
+    links:
+      - match: "fn_view\\('(\\d+)'\\)"           # in href="javascript:..." and onclick
+        url: "/notice/view?id={1}"
     defaults: {docType: page}
     rules:
       - match: "^/notice/view"
@@ -25,8 +29,9 @@ from __future__ import annotations
 
 import os
 import re
+from functools import cached_property
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
@@ -34,6 +39,18 @@ from ..models import Defaults, Strict, read_spec_file
 
 # .hwpx needs qaechi-parser 2.10.0 or later on the workers.
 DEFAULT_ATTACHMENTS = (".pdf", ".xlsx", ".pptx", ".docx", ".hwpx")
+# Links that download a file without its extension in the URL (eGovFramework FileDown.do and
+# the like). The kind comes from the response (kinds.py); only kinds in `attachments` are kept.
+DEFAULT_DOWNLOADS = (r"(?i)file_?down", r"(?i)download\.(do|php|jsp|aspx?)")
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+def _regex(pattern: str) -> str:
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"not a regular expression: {pattern!r} ({exc})") from exc
+    return pattern
 
 
 class Scope(Strict):
@@ -80,6 +97,36 @@ class CrawlRule(Defaults):
         return {k: v for k, v in super().values().items() if k not in ("match", "skip")}
 
 
+class LinkRule(Strict):
+    """A link written as a script call: `href="javascript:fn_view('123')"` or
+    `onclick="goView(123)"`. Where `match` (a regular expression) is found in such an attribute,
+    `url` with its {1}, {2} or {name} groups filled in is followed like an ordinary link. The
+    script itself is never run."""
+
+    match: str = Field(min_length=1)
+    url: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def _groups(self) -> LinkRule:
+        rx = re.compile(_regex(self.match))
+        for name in _PLACEHOLDER.findall(self.url):
+            ok = int(name) <= rx.groups if name.isdigit() else name in rx.groupindex
+            if not ok or name == "0":
+                raise ValueError(f"url {self.url!r}: {{{name}}} is not a group of {self.match!r}")
+        return self
+
+    @cached_property
+    def rx(self) -> re.Pattern[str]:
+        return re.compile(self.match)
+
+    def expand(self, found: re.Match[str]) -> str:
+        def fill(m: re.Match[str]) -> str:
+            key = m.group(1)
+            value = found.group(int(key) if key.isdigit() else key) or ""
+            return quote(value, safe="-_.~")
+        return _PLACEHOLDER.sub(fill, self.url)
+
+
 class FetchSpec(Strict):
     per_host_rps: float = Field(default=1.0, gt=0, le=10)
     timeout_seconds: float = Field(default=30.0, gt=0, le=300)
@@ -102,6 +149,8 @@ class CrawlSpec(Strict):
     sitemaps: list[str] = Field(default_factory=list)
     scope: Scope = Field(default_factory=Scope)
     attachments: list[str] = Field(default_factory=lambda: list(DEFAULT_ATTACHMENTS))
+    downloads: list[str] = Field(default_factory=lambda: list(DEFAULT_DOWNLOADS))
+    links: list[LinkRule] = Field(default_factory=list, max_length=100)
     defaults: Defaults = Field(default_factory=Defaults)
     rules: list[CrawlRule] = Field(default_factory=list)
     fetch: FetchSpec = Field(default_factory=FetchSpec)
@@ -114,6 +163,11 @@ class CrawlSpec(Strict):
             if parts.scheme not in ("http", "https") or not parts.hostname:
                 raise ValueError(f"not an http(s) URL: {url}")
         return urls
+
+    @field_validator("downloads")
+    @classmethod
+    def _download_patterns(cls, patterns: list[str]) -> list[str]:
+        return [_regex(p) for p in patterns]
 
     @field_validator("attachments")
     @classmethod

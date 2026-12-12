@@ -27,9 +27,30 @@ LIST = """<html><head><meta charset="utf-8"></head><body>
 </body></html>"""
 
 
-def view(n, token="abc"):
+def view(n, token="abc", note=""):
     return (f"<html><head><script>var csrf='{token}';</script></head><body>"
-            f"<h1>공지 {n}</h1><p>신청 기간은 2027-01-{n:02d}까지입니다.</p></body></html>").encode()
+            f"<h1>공지 {n}</h1><p>신청 기간은 2027-01-{n:02d}까지입니다.{note}</p></body></html>").encode()
+
+
+BOARD = """<html><body>
+<a href="javascript:fn_view('4')">fourth</a>
+<table><tr onclick="fn_view('5'); return false;"><td>fifth</td></tr></table>
+<a href="#" onclick="fn_view('6')" rel="nofollow">not followed</a>
+<a href="/cmm/fms/FileDown.do?atchFileId=A1&amp;fileSn=0">신청서</a>
+<a href="/cmm/fms/FileDown.do?atchFileId=A2&amp;fileSn=0">안내</a>
+<a href="/cmm/fms/FileDown.do?atchFileId=A3&amp;fileSn=0">사진 모음</a>
+</body></html>"""
+
+
+def hwpx_bytes(text="신청서"):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("mimetype", "application/hwp+zip")
+        z.writestr("Contents/section0.xml", f"<hp:t>{text}</hp:t>")
+    return buf.getvalue()
 
 
 class Site:
@@ -39,14 +60,20 @@ class Site:
         self.token = "abc"
         self.requests = []
         self.busy = 0  # answer 429 this many times on /notice/view?id=2
+        self.note2 = ""     # extra visible text on /notice/view?id=2
+        self.removed = set()  # paths that answer 404
+        self.unlinked = False  # /notice/list without the link to view?id=1
 
     def pages(self):
         return {
             "/robots.txt": (200, {"Content-Type": "text/plain"}, b"User-agent: *\nDisallow: /private/\n"),
-            "/notice/list": (200, {"Content-Type": "text/html"}, LIST.encode()),
+            "/notice/list": (200, {"Content-Type": "text/html"},
+                             (LIST.replace('<a href="/notice/view?id=1#top">first</a>', "")
+                              if self.unlinked else LIST).encode()),
             "/notice/view?id=1": (200, {"Content-Type": "text/html; charset=utf-8", "ETag": '"v1"'},
                                   view(1, self.token)),
-            "/notice/view?id=2": (200, {"Content-Type": "text/html; charset=utf-8"}, view(2, self.token)),
+            "/notice/view?id=2": (200, {"Content-Type": "text/html; charset=utf-8"},
+                                  view(2, self.token, self.note2)),
             "/notice/view?id=3": (200, {"Content-Type": "text/html"}, view(3)),
             "/notice/print/1": (200, {"Content-Type": "text/html"}, view(1)),
             "/private/secret": (200, {"Content-Type": "text/html"}, b"<p>secret</p>"),
@@ -55,6 +82,19 @@ class Site:
             "/files/form.pdf": (200, {"Content-Type": "application/pdf", "ETag": '"f1"'}, b"%PDF-1.7 form"),
             "/old": (301, {"Location": "/notice/list"}, b""),
             "/meta": (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, b""),
+            "/board/list": (200, {"Content-Type": "text/html"}, BOARD.encode()),
+            "/board/view?id=4": (200, {"Content-Type": "text/html"}, view(4)),
+            "/board/view?id=5": (200, {"Content-Type": "text/html"}, view(5)),
+            "/board/view?id=6": (200, {"Content-Type": "text/html"}, view(6)),
+            "/cmm/fms/FileDown.do?atchFileId=A1&fileSn=0": (
+                200, {"Content-Type": "application/octet-stream", "ETag": '"h1"',
+                      "Content-Disposition": "attachment; filename*=UTF-8''%EC%8B%A0%EC%B2%AD%EC%84%9C.hwpx"},
+                hwpx_bytes()),
+            "/cmm/fms/FileDown.do?atchFileId=A2&fileSn=0": (
+                200, {"Content-Type": "application/octet-stream"}, b"%PDF-1.7 guide"),
+            "/cmm/fms/FileDown.do?atchFileId=A3&fileSn=0": (
+                200, {"Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="photos.zip"'},
+                b"PK\x03\x04 not a document"),
         }
 
     def handler(self):
@@ -69,7 +109,9 @@ class Site:
                     self.send_header("Retry-After", "0")
                     self.end_headers()
                     return
-                status, headers, body = site.pages().get(self.path, (404, {}, b"not found"))
+                missing = (404, {}, b"not found")
+                status, headers, body = (missing if self.path in site.removed
+                                         else site.pages().get(self.path, missing))
                 if headers.get("ETag") and self.headers.get("If-None-Match") == headers["ETag"]:
                     self.send_response(304)
                     self.end_headers()
@@ -313,3 +355,140 @@ def test_spec_value_and_missing_file_errors_are_one_line(tmp_path, capsys):
         "scope.maxDepth: Input should be greater than or equal to 0 (and 1 more)")
     assert main(["crawl", "--spec", str(tmp_path / "nope.yaml"), *args]) == 2
     assert capsys.readouterr().err.strip().endswith("nope.yaml: file not found")
+
+
+def board_spec(site, **extra):
+    return CrawlSpec.model_validate({
+        "seeds": [f"{site.base}/board/list"],
+        "scope": {"include": ["^/board/"], "maxDepth": 2},
+        "links": [{"match": r"fn_view\('(\d+)'\)", "url": "/board/view?id={1}"}],
+        "fetch": {"perHostRps": 10, "allowPrivateNetworks": True},
+        **extra,
+    })
+
+
+def crawl_with(spec, out):
+    crawler = Crawler(spec, str(out), fetcher=fast(spec))
+    try:
+        stats = crawler.run()
+        found = crawler.compare()
+    finally:
+        crawler.close()
+    return crawler, stats, found
+
+
+def test_script_links_and_downloads_without_an_extension(site, tmp_path):
+    crawler, stats, _ = crawl_with(board_spec(site), tmp_path / "out")
+    rows = {r["sourceUrl"].replace(site.base, ""): r for r in crawler.rows}
+    assert set(rows) == {"/board/list", "/board/view?id=4", "/board/view?id=5",
+                         "/cmm/fms/FileDown.do?atchFileId=A1&fileSn=0",
+                         "/cmm/fms/FileDown.do?atchFileId=A2&fileSn=0"}
+    # The kind comes from Content-Disposition (A1) and from the first bytes (A2).
+    assert rows["/cmm/fms/FileDown.do?atchFileId=A1&fileSn=0"]["source"].endswith(".hwpx")
+    assert rows["/cmm/fms/FileDown.do?atchFileId=A2&fileSn=0"]["source"].endswith(".pdf")
+    assert stats.attachments == 2 and stats.skipped["content_type"] == 1  # photos.zip
+    assert "/board/view?id=6" not in site.requests  # rel=nofollow
+    # Downloads are kept from outside `include`, on the crawl's hosts only.
+    again, stats2, _ = crawl_with(board_spec(site), tmp_path / "out")
+    assert stats2.not_modified == 1  # A1 asked with If-None-Match from its stored kind
+    assert {r["sha256"] for r in again.rows} == {r["sha256"] for r in crawler.rows}
+
+
+def test_downloads_off_and_page_links_that_answer_with_a_file(site, tmp_path):
+    crawler, stats, _ = crawl_with(board_spec(site, downloads=[], scope={"include": ["^/board/", "^/cmm/"],
+                                                                         "maxDepth": 2}),
+                                   tmp_path / "out")
+    sources = sorted(r["source"].rsplit(".", 1)[-1] for r in crawler.rows)
+    # Followed as pages, the files are still recognised by their response.
+    assert sources == ["html", "html", "html", "hwpx", "pdf"]
+
+
+def test_file_kinds():
+    from qaechi.batch.crawl.kinds import disposition_filename, file_extension, sniff
+
+    assert disposition_filename("attachment; filename*=UTF-8''%EA%B3%B5%EC%A7%80.HWPX") == "공지.HWPX"
+    assert disposition_filename('attachment; filename="a \\"b\\".pdf"') == 'a "b".pdf'
+    assert disposition_filename("attachment; filename=%B0%F8%C1%F6.hwpx") is not None
+    assert disposition_filename(None) is None and disposition_filename("inline") is None
+    assert sniff(hwpx_bytes()) == ".hwpx" and sniff(b"%PDF-1.4") == ".pdf" and sniff(b"PK\x03\x04x") is None
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", "<w/>")
+    assert sniff(buf.getvalue()) == ".docx"
+    assert file_extension("https://a.example/f.do?id=1", "application/pdf", None, b"") == ".pdf"
+    assert file_extension("https://a.example/x/report.XLSX", None, None, b"") == ".xlsx"
+    assert file_extension("https://a.example/d", "application/octet-stream",
+                          'attachment; filename="r.hwpx"', b"%PDF") == ".hwpx"
+    assert file_extension("https://a.example/d", "application/octet-stream", None, b"?") is None
+
+
+def test_link_rule_spec():
+    from qaechi.batch.crawl.spec import LinkRule
+
+    rule = LinkRule.model_validate({"match": r"go\((?P<bbs>\w+),\s*'([^']*)'\)",
+                                    "url": "/b/{bbs}/view?q={2}"})
+    assert rule.expand(rule.rx.search("go(notice, 'a b&c')")) == "/b/notice/view?q=a%20b%26c"
+    with pytest.raises(ValueError, match="not a group"):
+        LinkRule.model_validate({"match": r"x(\d)", "url": "/v?{2}"})
+    with pytest.raises(ValueError, match="not a group"):
+        LinkRule.model_validate({"match": r"x(\d)", "url": "/v?{0}"})
+    with pytest.raises(ValueError):
+        CrawlSpec.model_validate({"seeds": ["https://a.example/"], "downloads": ["("]})
+    assert CrawlSpec.model_validate({"seeds": ["https://a.example/"]}).downloads
+
+
+def test_changes_since_the_last_crawl(site, tmp_path):
+    out = tmp_path / "out"
+    spec = spec_for(site)
+    first = Crawler(spec, str(out), fetcher=fast(spec))
+    first.run()
+    found = first.compare(str(tmp_path / "c1.jsonl"))
+    first.close()
+    assert {r["change"] for r in found} == {"new"} and first.stats.new == 3
+    assert len((tmp_path / "c1.jsonl").read_text(encoding="utf-8").splitlines()) == 3
+
+    site.note2 = " 기간이 연장되었습니다."
+    site.removed.add("/files/form.pdf")
+    second = Crawler(spec, str(out), fetcher=fast(spec))
+    second.run()
+    found = {r["sourceUrl"].replace(site.base, ""): r for r in second.compare()}
+    second.close()
+    assert found["/notice/view?id=2"]["change"] == "changed"
+    assert found["/notice/view?id=2"]["previousSha256"] != found["/notice/view?id=2"]["sha256"]
+    gone = found["/files/form.pdf"]
+    assert gone["change"] == "gone" and gone["reason"] == "status_404" and "sha256" not in gone
+    assert second.stats.unchanged == 1 and second.stats.complete
+
+    site.unlinked = True
+    _, stats, found = crawl_with(spec, out)
+    assert [(r["change"], r["reason"]) for r in found] == [("gone", "not_in_crawl")]
+    assert stats.gone == 1 and stats.unchanged == 1
+
+
+def test_a_partial_crawl_does_not_report_unreached_documents_as_gone(site, tmp_path):
+    out = tmp_path / "out"
+    crawl_with(spec_for(site), out)
+    limited = spec_for(site).model_copy(update={"scope": spec_for(site).scope.model_copy(update={"max_pages": 1})})
+    _, stats, found = crawl_with(limited, out)
+    assert not stats.complete and stats.gone == 0 and found == []
+    # The documents it did not reach are still compared next time.
+    site.removed.add("/files/form.pdf")
+    _, stats, found = crawl_with(spec_for(site), out)
+    assert [(r["change"], r.get("reason")) for r in found] == [("gone", "status_404")]
+
+
+def test_cli_writes_changes(site, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "crawl.json"
+    path.write_text(json.dumps(spec_for(site).model_dump(by_alias=True)), encoding="utf-8")
+    monkeypatch.setattr("qaechi.batch.crawl.crawler.Fetcher", lambda **kw: Fetcher(**{**kw, "min_interval": 0}))
+    args = ["crawl", "--spec", str(path), "--out", str(tmp_path / "out"), "--manifest", str(tmp_path / "m.jsonl"),
+            "--changes", str(tmp_path / "changes.jsonl")]
+    assert main(args) == 0
+    assert "since the last crawl: 3 new, 0 changed, 0 gone, 0 unchanged" in capsys.readouterr().out
+    assert main(args + ["--json"]) == 0
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["unchanged"] == 3 and counts["complete"] is True
+    assert (tmp_path / "changes.jsonl").read_text(encoding="utf-8") == ""
