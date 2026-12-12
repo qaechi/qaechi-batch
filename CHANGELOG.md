@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.5.2...qaechi-batch-v0.6.0) (2026-12-12)
+
+
+### Features
+
+* follow script links, keep downloads without an extension, and report what changed since the last crawl ([#27](https://github.com/qaechi/qaechi-batch/issues/27)) ([c4e8591](https://github.com/qaechi/qaechi-batch/commit/c4e8591bd5973ee6dad4abd70ee5ab4aa8d33006))
+
 ## [0.5.2](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.5.1...qaechi-batch-v0.5.2) (2026-12-08)
 
 
