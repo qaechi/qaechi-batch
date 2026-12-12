@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.6.0...qaechi-batch-v0.6.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* build the image on Python 3.15.2 again, since pip cannot resolve the dependencies on the 3.16 alpha base ([#29](https://github.com/qaechi/qaechi-batch/issues/29)) ([7abf467](https://github.com/qaechi/qaechi-batch/commit/7abf467c822ca32eeb25386ec8b87d1636515690))
+
 ## [0.6.0](https://github.com/qaechi/qaechi-batch/compare/qaechi-batch-v0.5.2...qaechi-batch-v0.6.0) (2026-12-12)
 
 
