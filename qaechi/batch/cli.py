@@ -144,6 +144,8 @@ def _crawl_out(p: argparse.ArgumentParser) -> None:
     p.add_argument("--manifest", required=True, help="the JSONL manifest to write (local or s3://)")
     p.add_argument("--source-root", help="write sources relative to the worker's source root "
                                          "(default: QAECHI_BATCH_SOURCE_ROOT; unset = absolute)")
+    p.add_argument("--changes", help="write what is new, changed and gone since the last crawl over "
+                                     "the same --out as JSONL (local or s3://)")
     p.add_argument("--json", action="store_true", help="print the counts as JSON")
 
 
@@ -160,14 +162,17 @@ def _crawl(args: argparse.Namespace) -> int:
     root = args.source_root or config.source_root()
     try:
         if args.command == "crawl":
-            stats = crawl(spec, args.out, args.manifest, source_root=root)
+            stats = crawl(spec, args.out, args.manifest, source_root=root, changes=args.changes)
         else:
-            stats = import_warc(args.warc, spec, args.out, args.manifest, source_root=root)
+            stats = import_warc(args.warc, spec, args.out, args.manifest, source_root=root,
+                                changes=args.changes)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"qaechi-batch {args.command}: {exc}", file=sys.stderr)
         return 2
     print(stats_json(stats) if args.json else stats_text(stats))
     print(f"manifest: {args.manifest}", file=sys.stderr)
+    if args.changes:
+        print(f"changes: {args.changes}", file=sys.stderr)
     return 0 if stats.pages + stats.attachments else 1
 
 

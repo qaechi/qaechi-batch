@@ -138,7 +138,8 @@ parser는 저장된 파일만 읽고 URL을 직접 가져오지 않습니다. `c
 저장소에 저장하고 manifest를 만듭니다.
 
 ```bash
-qaechi-batch crawl --spec crawl.yaml --out s3://docs/crawl/ --manifest s3://docs/runs/site.jsonl
+qaechi-batch crawl --spec crawl.yaml --out s3://docs/crawl/ --manifest s3://docs/runs/site.jsonl \
+  --changes s3://docs/runs/site-changes.jsonl
 qaechi-batch submit s3://docs/runs/site.jsonl --spec run.yaml --wait
 ```
 
@@ -152,6 +153,10 @@ scope:
   maxDepth: 3
   maxPages: 5000
 attachments: [.pdf, .xlsx, .pptx, .docx, .hwpx]   # 기본값. .hwpx는 qaechi-parser 2.10.0 이상 필요
+downloads: ["(?i)file_?down", "(?i)download\\.(do|php|jsp|aspx?)"]   # 기본값
+links:                              # 스크립트 호출로 쓴 링크. 스크립트는 실행하지 않음
+  - match: "fn_view\\('(\\d+)'\\)"     # href="javascript:..."와 onclick에서 찾음
+    url: "/notice/view?id={1}"      # {1}, {2}, {이름}: match의 그룹
 defaults: {docType: page}
 rules:                              # path?query에 처음 맞는 규칙, skip: true면 manifest에서 뺌
   - match: "^/notice/view"
@@ -169,6 +174,13 @@ fetch:
 - manifest 행에는 `documentId`(URL 해시), `source`, `sourceUrl`, `sourceKind`(호스트), rules의 `docType`,
   `sha256`이 들어갑니다. `sha256`은 페이지에 보이는 글자의 해시라서, 스크립트 안의 시각이나 토큰만 바뀐 페이지는
   증분 실행에서 다시 처리하지 않습니다.
+- URL에 확장자가 없는 파일도 알아봅니다. path?query가 `downloads`에 맞는 링크(전자정부 프레임워크의
+  `FileDown.do?atchFileId=...` 같은 주소)는 scope 호스트의 어느 경로든 파일로 가져오고, 페이지 링크가 파일로
+  응답해도 저장합니다. 형식은 URL, Content-Disposition 파일 이름, 구체적인 Content-Type, 파일 앞부분(PDF,
+  ZIP 안의 구성으로 HWPX·DOCX·XLSX·PPTX) 순서로 정합니다. `attachments`에 있는 형식만 저장합니다.
+- `links`는 스크립트 링크를 URL로 바꿉니다. `href="javascript:..."`나 `onclick`(표의 행을 포함해 어느 요소든)에서
+  `match`를 찾으면 그룹을 채운 `url`을 따라갑니다. 값은 퍼센트 인코딩합니다. `rel="nofollow"` 링크는 따라가지
+  않습니다.
 - 같은 `--out`으로 다시 크롤링하면 If-None-Match / If-Modified-Since로 요청하고 304면 저장된 사본을 씁니다.
   결과에는 원문 링크(`Extraction.sourceUrl`)와 값별 위치(`provenance.locator`)가 남습니다.
 - 기본으로 대상 사이트를 배려합니다: robots.txt와 Crawl-delay, 호스트당 초당 1회, 429·503의 Retry-After,
@@ -178,8 +190,27 @@ fetch:
   로그에는 URL, 상태 코드, 크기만 남기고 본문은 남기지 않습니다.
 - `--source-root`(또는 `QAECHI_BATCH_SOURCE_ROOT`)를 주면 source를 worker 루트 기준 상대 경로로 씁니다.
 
+지난 크롤 이후 바뀐 것: 크롤링할 때마다 같은 `--out`의 이전 크롤(`{out}/_crawl/state.json`)과 문서를 비교하고
+개수를 출력합니다. `--changes <파일>`을 주면 차이마다 JSONL 한 행을 씁니다.
+
+```json
+{"change": "changed", "sourceUrl": "https://intranet.example.com/notice/view?id=7",
+ "documentId": "…", "docType": "notice", "source": "…", "sha256": "…", "previousSha256": "…"}
+```
+
+| `change` | 조건 |
+|---|---|
+| `new` | 이전 크롤에 없던 문서(첫 크롤은 모든 문서가 new) |
+| `changed` | `sha256`이 다름: 페이지는 보이는 글자, 파일은 바이트 |
+| `gone` | 사이트가 404나 410으로 응답했거나(`reason: status_404`), 끝까지 돈 크롤에서 더 이상 닿지 않음(`reason: not_in_crawl`: 링크가 빠짐, noindex로 바뀜, 규칙으로 제외됨) |
+
+중간에 멈춘 크롤(`maxPages` 도달, 호스트 중단, 네트워크 오류, 429·5xx 응답)은 경고를 출력하고
+`"complete": false`를 보고합니다. 이때 닿지 못한 문서는 gone으로 보고하지 않고 상태에 남겨 다음 크롤에서 다시
+비교합니다. 크롤 spec마다 `--out`을 따로 씁니다. `import-crawl`도 `--changes`를 받습니다.
+
 다른 크롤러 결과: `qaechi-batch import-crawl crawl.warc.gz --out ... --manifest ...`는 WARC 파일에서 상태
-200 응답만 가져옵니다(extra `crawl`). `--spec`을 주면 같은 scope, rules, defaults를 적용합니다. 저장해 둔 페이지
+200 응답만 가져옵니다(extra `crawl`). `--spec`을 주면 같은 scope, downloads, links, rules, defaults를
+적용합니다. 저장해 둔 페이지
 폴더와 URL 목록은 `sourceUrl` 열이 있는 일반 CSV manifest로 쓰면 됩니다.
 
 크롤링 전에 확인하세요: 대상 사이트의 이용 약관, robots.txt, 저작권, 페이지에 담긴 개인정보. 사내망·위키,

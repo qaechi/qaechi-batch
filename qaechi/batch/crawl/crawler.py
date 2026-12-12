@@ -11,6 +11,13 @@ The fingerprint is the hash of the visible text for pages and of the bytes for a
 an incremental run sends again only the documents whose content changed. A crawl over the same
 --out asks with If-None-Match / If-Modified-Since and keeps the stored copy on 304.
 
+Links written as script calls are followed through the spec's `links` rules, and links that
+download a file without its extension in the URL (`downloads`) are kept when the response turns
+out to be one of the `attachments` kinds (kinds.py).
+
+Each crawl compares its documents with the previous crawl over the same --out
+(`_crawl/state.json`) and reports what is new, changed and gone (changes.py).
+
 Politeness: robots.txt (with Crawl-delay), one request per second per host by default,
 Retry-After on 429 and 503, a host is given up after repeated failures, and `noindex` /
 `nofollow` in a page's robots meta or X-Robots-Tag are honoured. Logs carry the URL, status,
@@ -37,6 +44,8 @@ from qaechi.contracts.models import to_camel
 
 from .. import __version__
 from ..manifest import relative_source
+from .changes import ChangeLog
+from .kinds import file_extension
 from .net import Fetched, Fetcher, FetchError, retry_after
 from .output import Output, write_text
 from .pages import normalize, path_query, read_page, url_key
@@ -60,6 +69,11 @@ class CrawlStats:
     noindex: int = 0
     skipped: dict[str, int] = field(default_factory=dict)   # reason -> count
     failed_hosts: list[str] = field(default_factory=list)
+    new: int = 0                  # compared with the previous crawl over the same --out
+    changed: int = 0
+    unchanged: int = 0
+    gone: int = 0
+    complete: bool = True         # False: not-found documents are not reported as gone
 
     def skip(self, reason: str) -> None:
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
@@ -76,6 +90,7 @@ class Snapshot:
     content_type: str
     meta: dict[str, Any]
     changed: bool
+    ext: str | None = None        # the stored kind, for a download answered with 304
 
 
 class Crawler:
@@ -93,11 +108,13 @@ class Crawler:
         self.include = [re.compile(p) for p in spec.scope.include]
         self.exclude = [re.compile(p) for p in spec.scope.exclude]
         self.rules = [(re.compile(r.match), r) for r in spec.rules]
+        self.downloads = [re.compile(p) for p in spec.downloads]
         self.robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self.unreachable: dict[str, str] = {}   # origin -> why its robots.txt could not be read
         self.failures: dict[str, int] = {}
         self.stats = CrawlStats()
         self.rows: list[dict[str, Any]] = []
+        self.gone_status: dict[str, int] = {}   # URL -> 404 or 410 on this crawl
 
     # -- scope ---------------------------------------------------------------------------------
     def in_scope(self, url: str) -> bool:
@@ -112,6 +129,14 @@ class Crawler:
     def attachment_ext(self, url: str) -> str | None:
         path = urlsplit(url).path.lower()
         return next((ext for ext in self.spec.attachments if path.endswith(ext)), None)
+
+    def is_download(self, url: str) -> bool:
+        """A link to a file whose kind only the response tells (no extension in the URL)."""
+        pq = path_query(url)
+        return any(p.search(pq) for p in self.downloads)
+
+    def is_file(self, url: str) -> bool:
+        return self.attachment_ext(url) is not None or self.is_download(url)
 
     # -- robots.txt ----------------------------------------------------------------------------
     def allowed(self, url: str) -> bool:
@@ -182,10 +207,17 @@ class Crawler:
             log.warning("crawl: giving up on %s after %d failures in a row", host, HOST_FAILURE_LIMIT)
             self.stats.failed_hosts.append(host)
 
-    def snapshot(self, url: str, ext: str) -> Snapshot | None:
+    def snapshot(self, url: str, ext: str | None) -> Snapshot | None:
+        """Fetch a URL, asking with the stored copy's validators. ext None: a download whose
+        kind an earlier crawl recorded in {host}/{key}.meta.json, if any."""
         host = (urlsplit(url).hostname or "").lower()
-        rel = f"{host}/{url_key(url)}{ext}"
-        old = self.out.get_json(rel + ".meta.json")
+        if ext is None:
+            pointer = self.out.get_json(f"{host}/{url_key(url)}.meta.json") or {}
+            ext = pointer.get("ext") if isinstance(pointer.get("ext"), str) else None
+            old = pointer if ext else None
+        else:
+            old = self.out.get_json(f"{host}/{url_key(url)}{ext}.meta.json")
+        rel = f"{host}/{url_key(url)}{ext or ''}"
         headers = {}
         if old and old.get("etag"):
             headers["If-None-Match"] = old["etag"]
@@ -198,14 +230,18 @@ class Crawler:
             body = self.out.get(rel)
             if body is not None:
                 self.stats.not_modified += 1
-                return Snapshot(url, old.get("finalUrl", url), body, old.get("contentType", ""), old, False)
+                return Snapshot(url, old.get("finalUrl", url), body, old.get("contentType", ""), old,
+                                False, ext)
         if got.status != 200:
             self.stats.skip(f"status_{got.status}")
+            if got.status in (404, 410):
+                self.gone_status[url] = got.status
             return None
         meta = {"url": url, "finalUrl": got.final_url, "status": got.status,
                 "fetchedAt": datetime.now(timezone.utc).isoformat(),
                 "etag": got.headers.get("etag"), "lastModified": got.headers.get("last-modified"),
                 "contentType": got.headers.get("content-type", ""),
+                "contentDisposition": got.headers.get("content-disposition"),
                 "robots": got.headers.get("x-robots-tag"),
                 "bodySha256": hashlib.sha256(got.body).hexdigest()}
         return Snapshot(url, got.final_url, got.body, meta["contentType"], meta, True)
@@ -240,19 +276,20 @@ class Crawler:
         queue: deque[tuple[str, int, bool]] = deque()
         seen: set[str] = set()
 
-        def add(raw: str, depth: int, attachment: bool) -> None:
+        def add(raw: str, depth: int) -> None:
             url = normalize(raw)
             if url is None or url in seen:
                 return
+            attachment = self.is_file(url)
             if not (self.in_scope(url) or (attachment and urlsplit(url).hostname in self.hosts)):
                 return
             seen.add(url)
             queue.append((url, depth, attachment))
 
         for seed in self.spec.seeds:
-            add(seed, 0, self.attachment_ext(seed) is not None)
+            add(seed, 0)
         for url in self._sitemap_urls():
-            add(url, 0, self.attachment_ext(url) is not None)
+            add(url, 0)
 
         limit = self.spec.scope.max_pages
         while queue and self.stats.pages + self.stats.attachments < limit:
@@ -267,7 +304,7 @@ class Crawler:
             links = self._page(url)
             if depth < self.spec.scope.max_depth:
                 for link in links:
-                    add(link, depth + 1, self.attachment_ext(link) is not None)
+                    add(link, depth + 1)
         if queue:
             self.stats.skip("max_pages")
         return self.stats
@@ -278,13 +315,9 @@ class Crawler:
             return []
         mime = snap.content_type.split(";", 1)[0].strip().lower()
         if mime not in HTML_TYPES:
-            ext = self.attachment_ext(snap.final_url)
-            if ext is None:
-                self.stats.skip("content_type")
-                return []
-            self._keep_attachment(url, snap, ext)
+            self._keep_file(url, snap, None)
             return []
-        info = read_page(snap.body, snap.final_url, snap.content_type)
+        info = read_page(snap.body, snap.final_url, snap.content_type, self.spec.links)
         tag = (snap.meta.get("robots") or "").lower()
         noindex = info.noindex or "noindex" in tag or "none" in tag
         nofollow = info.nofollow or "nofollow" in tag or "none" in tag
@@ -297,19 +330,35 @@ class Crawler:
         return [] if nofollow else info.links
 
     def _attachment(self, url: str) -> None:
-        ext = self.attachment_ext(url) or ""
+        ext = self.attachment_ext(url)
         snap = self.snapshot(url, ext)
         if snap is None:
             return
         if snap.content_type.split(";", 1)[0].strip().lower() in HTML_TYPES:
             self.stats.skip("content_type")  # an error page served for a missing file
             return
+        self._keep_file(url, snap, ext)
+
+    def _keep_file(self, url: str, snap: Snapshot, ext: str | None) -> None:
+        """Keep a downloaded file if its kind is one of the spec's attachments."""
+        ext = ext or snap.ext or file_extension(snap.final_url, snap.content_type,
+                                                snap.meta.get("contentDisposition"), snap.body)
+        if ext not in self.spec.attachments:
+            self.stats.skip("content_type")
+            return
         self._keep_attachment(url, snap, ext)
 
     def _keep_attachment(self, url: str, snap: Snapshot, ext: str) -> None:
-        rel = f"{(urlsplit(url).hostname or '').lower()}/{url_key(url)}{ext}"
+        key = f"{(urlsplit(url).hostname or '').lower()}/{url_key(url)}"
+        rel = key + ext
         fingerprint = hashlib.sha256(snap.body).hexdigest()
         self._save(snap, rel, fingerprint)
+        if snap.changed and self.attachment_ext(url) != ext:
+            # The URL does not name the kind: remember it so the next crawl can ask with
+            # If-None-Match and find the stored copy.
+            self.out.put(key + ".meta.json",
+                         json.dumps({**snap.meta, "ext": ext}, ensure_ascii=False, indent=1).encode(),
+                         "application/json")
         if self._row(url, rel, fingerprint):
             self.stats.attachments += 1
 
@@ -356,17 +405,30 @@ class Crawler:
         text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in self.rows)
         write_text(uri, text, "application/x-ndjson")
 
+    def compare(self, changes: str | None = None) -> list[dict[str, Any]]:
+        """Compare with the previous crawl over the same --out, save the new state, and write
+        the changes (new, changed, gone) as JSONL when a URI is given."""
+        log_ = ChangeLog(self.out)
+        found = log_.compare(self.rows, self.gone_status, self.stats)
+        log_.save()
+        if changes:
+            write_text(changes, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found),
+                       "application/x-ndjson")
+        return found
+
     def close(self) -> None:
         self.fetcher.close()
 
 
-def crawl(spec: CrawlSpec, out: str, manifest: str, *, source_root: str | None = None) -> CrawlStats:
+def crawl(spec: CrawlSpec, out: str, manifest: str, *, source_root: str | None = None,
+          changes: str | None = None) -> CrawlStats:
     if not spec.seeds and not spec.sitemaps:
         raise ValueError("crawl spec: give at least one seed or sitemap")
     crawler = Crawler(spec, out, source_root=source_root)
     try:
         stats = crawler.run()
         crawler.write_manifest(manifest)
+        crawler.compare(changes)
         return stats
     finally:
         crawler.close()
